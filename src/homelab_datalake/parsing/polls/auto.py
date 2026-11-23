@@ -1,4 +1,4 @@
-# Vendored from the politico repository (scripts/pollslib/auto.py, 282ab13). Do not edit here: change it there and run scripts/vendor-pollslib.py.
+# Vendored from the politico repository (scripts/pollslib/auto.py, 9df6d55). Do not edit here: change it there and run scripts/vendor-pollslib.py.
 """Generic extractor for first-round hypotheses and runoff duels in an institute report.
 
 It reads every page that talks about voting intentions with the coordinate-based table reader (tables.py), picks the
@@ -28,7 +28,7 @@ def parse_cell(raw: str):
 
 # Pages that look like voting intentions but are not the poll's own hypotheses: Ifop's reconstitution of the 2022 first round,
 # and the tables broken down by party closeness (their columns are parties, not published results).
-SKIP_PAGE = re.compile(r"reconstitution du 1er tour|proximite partisane|preference partisane|selon le sexe|par sexe")
+SKIP_PAGE = re.compile(r"reconstitution du 1er tour|proximite partisane|preference partisane|selon le sexe|par sexe|reports? de voix")
 
 
 def vote_pages(pdf, round_index: int) -> list[int]:
