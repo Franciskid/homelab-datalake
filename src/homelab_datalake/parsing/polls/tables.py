@@ -1,4 +1,4 @@
-# Vendored from the politico repository (scripts/pollslib/tables.py, 282ab13). Do not edit here: change it there and run scripts/vendor-pollslib.py.
+# Vendored from the politico repository (scripts/pollslib/tables.py, 9df6d55). Do not edit here: change it there and run scripts/vendor-pollslib.py.
 """Coordinate-based reader for poll tables in primary PDF reports.
 
 pdftotext -tsv gives every word with its bounding box. Candidate names are
@@ -215,7 +215,8 @@ def segment(rows, ws):
         cols = columns(t, tol=12)
         g = grid(t, cols) if cols else []
         filled = sum(1 for _, _, v in g if any(v))
-        if not cols or filled < 0.6 * len(t):
+        single_val_rows = all(sum(1 for _, raw in cells if re.search(r'\d', raw)) <= 1 for _, _, cells in t)
+        if not cols or filled < 0.6 * len(t) or (single_val_rows and (len(cols) > 1 or filled < len(t))):
             # Bar chart: one printed value per row, at the end of each bar.
             t = [(cid, box, [c for c in cells if re.search(r'\d', c[1])]) for cid, box, cells in t]
             xs = [cells[0][0] for _, _, cells in t if cells]
