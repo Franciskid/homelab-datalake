@@ -188,6 +188,7 @@ def polls_ingestion(context: AssetExecutionContext) -> MaterializeResult:
 
 polls_ingestion_job = define_asset_job(
     name="polls_ingestion_daily", selection=[polls_ingestion],
+    tags={"datalake/queue": "heavy_ingest", "dagster/max_runtime": "1800"},
     description="Find new voting-intention polls, read and validate them, export them for politico.fraserv.fr.",
 )
 

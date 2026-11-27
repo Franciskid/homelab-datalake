@@ -1343,7 +1343,10 @@ models:
         description: '{{ doc("cam_lifecycle") }}'
         tests:
           - not_null
-          - accepted_values: {values: ['confirmed', 'dismissed', 'candidate']}
+          # Includes `observed`: added in homelab_camera (761dc6c, 26 Nov 2026) for
+          # DVR-reviewed / outage-recovery state observations that anchor zone state
+          # or end coverage without claiming a live transition alert.
+          - accepted_values: {values: ['confirmed', 'dismissed', 'candidate', 'observed']}
       - name: is_confirmed
         description: '{{ doc("cam_is_confirmed") }}'
       - name: is_awaiting_analysis

@@ -410,7 +410,8 @@ CAMERA_ACTIVITY = Dataset(
         Dimension("rule_id", "rule_id", "The stable id of the rule that fired."),
         Dimension("rule_type", "rule_type", "The rule that fired."),
         Dimension("lifecycle", "lifecycle",
-                  "candidate (analysis still pending), confirmed, or dismissed."),
+                  "candidate (analysis still pending), confirmed, dismissed, or observed "
+                  "(historical/DVR-reviewed state observation anchor)."),
         Dimension("is_confirmed", "is_confirmed", "True for confirmed events."),
         Dimension("is_dismissed", "is_dismissed", "True for dismissed events."),
         Dimension("is_awaiting_analysis", "is_awaiting_analysis",

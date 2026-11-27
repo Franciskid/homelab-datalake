@@ -34,6 +34,7 @@ from dagster import (
     SensorEvaluationContext,
     SkipReason,
     define_asset_job,
+    in_process_executor,
     load_assets_from_modules,
     run_failure_sensor,
     run_status_sensor,
@@ -83,6 +84,8 @@ npm_backfill_job = define_asset_job(
     name="npm_backfill",
     selection=AssetSelection.assets(npm_access.npm_access_raw),
     partitions_def=npm_partitions,
+    executor_def=in_process_executor,
+    tags={"datalake/queue": "partition_ingest", "dagster/max_runtime": "1800"},
     description=(
         "Raw landing only. Used for backfills: rebuilding the warehouse once at the "
         "end is far cheaper than once per day, and the result is identical."
@@ -127,6 +130,12 @@ ai_platform_snapshot_job = define_asset_job(
     name="ai_platform_snapshot",
     selection=AssetSelection.assets(*ai_platform.snapshot_asset_keys),
     partitions_def=ai_platform.ai_platform_partitions,
+    # One process and one queue shared with ai_platform_window and ai_platform_sweep:
+    # datalake_ro has CONNECTION LIMIT 3, and spawning multiprocess workers for 31 tables
+    # inside the 8 GB daemon container wastes GBs of Python RSS for queries that finish in
+    # seconds sequentially.
+    executor_def=in_process_executor,
+    tags={"datalake/queue": "ai_platform", "dagster/max_runtime": "900"},
     description="Today's snapshot of every config/entity table in the AI platform's database.",
 )
 
@@ -181,6 +190,13 @@ ai_platform_window_job = define_asset_job(
     name="ai_platform_window",
     selection=AssetSelection.assets(*ai_platform.window_asset_keys),
     partitions_def=ai_platform.ai_platform_partitions,
+    # One partition at a time and in-process: without this, the 05:10 schedule launched
+    # all seven trailing days concurrently with up to 8 multiprocess step workers each,
+    # breaching datalake_ro's CONNECTION LIMIT 3 and hitting the daemon's 8 GB memory cap
+    # every morning (23-27 Nov 2026) -- killing workers after messages_raw wrote and before
+    # runs_raw did, which then broke analytics_hourly's referential integrity test all day.
+    executor_def=in_process_executor,
+    tags={"datalake/queue": "ai_platform", "dagster/max_runtime": "1800"},
     description="Re-extract one day of every event-shaped AI-platform table.",
 )
 
@@ -213,10 +229,12 @@ ai_platform_sweep_job = define_asset_job(
     name="ai_platform_sweep",
     selection=AssetSelection.assets(*ai_platform.sweep_asset_keys),
     partitions_def=ai_platform.ai_platform_partitions,
-    # One at a time: datalake_ro has CONNECTION LIMIT 3. See run_queue in dagster.yaml.
+    # One at a time and in-process: shares the ai_platform queue with snapshot and window,
+    # keeping datalake_ro within CONNECTION LIMIT 3 and RSS under a single Python process.
     # max_runtime: a sweep takes under a minute. One whose process died used to sit
     # STARTED forever, holding the queue's only slot; run monitoring now fails it.
-    tags={"datalake/queue": "ai_platform_sweep", "dagster/max_runtime": "900"},
+    executor_def=in_process_executor,
+    tags={"datalake/queue": "ai_platform", "dagster/max_runtime": "900"},
     description="Re-extract one older day of every AI-platform table that can change.",
 )
 
@@ -323,6 +341,8 @@ jellyfin_playback_job = define_asset_job(
     name="jellyfin_playback",
     selection=AssetSelection.assets(jellyfin.jellyfin_playback_raw),
     partitions_def=jellyfin.playback_partitions,
+    executor_def=in_process_executor,
+    tags={"datalake/queue": "partition_ingest", "dagster/max_runtime": "1800"},
     description="Land one hour of Playback Reporting plugin rows.",
 )
 
@@ -344,6 +364,8 @@ jellyfin_searches_job = define_asset_job(
     name="jellyfin_searches",
     selection=AssetSelection.assets(jellyfin.jellyfin_searches_raw),
     partitions_def=jellyfin.searches_partitions,
+    executor_def=in_process_executor,
+    tags={"datalake/queue": "partition_ingest", "dagster/max_runtime": "1800"},
     description="Land one hour of the AI Search plugin's search log.",
 )
 
@@ -480,6 +502,7 @@ camera_daily_job = define_asset_job(
     name="camera_daily",
     selection=AssetSelection.groups("camera") - AssetSelection.keys("camera_zones_raw"),
     partitions_def=camera.camera_partitions,
+    tags={"datalake/queue": "partition_ingest", "dagster/max_runtime": "1800"},
     description=(
         "Land one day of camera events, clips, logs, coverage spans and annotations."
     ),

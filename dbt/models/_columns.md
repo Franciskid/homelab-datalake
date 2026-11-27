@@ -357,7 +357,9 @@ the clip analysis lands, so this is the trigger and not the conclusion.
 
 {% docs cam_lifecycle %}
 `candidate` when first written, then `confirmed` or `dismissed` once vision analysis has
-run. A row still `candidate` hours later means the analysis pipeline is stuck.
+run, or `observed` for a historical/DVR-reviewed state observation anchor (establishes a
+known state or ends coverage across an outage without claiming a live transition). A row
+still `candidate` hours later means the analysis pipeline is stuck.
 {% enddocs %}
 
 {% docs cam_is_confirmed %}

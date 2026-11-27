@@ -94,20 +94,34 @@ schedule_storage:
 # message ("wrote 27,114 samples ... lag 71 s") is only useful while it is recent. Failed
 # ticks are kept a month, because they are what explains a gap.
 # Runs wait here instead of all starting at once. Without it a schedule starts everything it
-# asks for immediately: harmless at seven runs, not at the weekly sweep's hundred and more.
-# Twelve is above any normal hour. The two limits are per-job, set by tags in definitions.py.
+# asks for immediately: on 23-27 Nov 2026 ai_platform_window launched all seven trailing days
+# at 05:10 UTC alongside positions_votes_daily, three jellyfin_searches runs, and an
+# overlapping 04:55 analytics_hourly run. Under the daemon container's 8 GB cap (zero swap),
+# seven unbounded multiprocess runs blew through memory every morning at 05:11, killing
+# analytics_hourly, mid-flight ai_platform tables (leaving messages without runs), and
+# dagster-daemon itself. Four concurrent runs plus per-queue limits keep peak RSS well
+# inside the 8 GB budget even when schedules overlap.
 run_coordinator:
   module: dagster._core.run_coordinator
   class: QueuedRunCoordinator
   config:
-    max_concurrent_runs: 12
+    max_concurrent_runs: 4
     tag_concurrency_limits:
       - key: datalake/queue
         value: analytics
         limit: 1
       - key: datalake/queue
+        value: ai_platform
+        limit: 1
+      - key: datalake/queue
         value: ai_platform_sweep
         limit: 1
+      - key: datalake/queue
+        value: heavy_ingest
+        limit: 1
+      - key: datalake/queue
+        value: partition_ingest
+        limit: 2
 
 retention:
   sensor:

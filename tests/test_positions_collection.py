@@ -41,7 +41,7 @@ def test_the_code_location_loads_with_the_new_definitions():
 def test_schedules_are_staggered_and_after_the_polls():
     crons = {s.name: s.cron_schedule for s in pc.SCHEDULES}
     assert crons["positions_watch_schedule"] == "40 6 * * *"          # after the poll ingestion (06:10)
-    assert crons["positions_votes_schedule"] == "10 5 * * *"
+    assert crons["positions_votes_schedule"] == "22 5 * * *"          # staggered off the 05:10 ai_platform_window burst
     assert crons["positions_texts_schedule"] == "30 7 * * 1"          # weekly: the debate archives are heavy
 
 

@@ -266,12 +266,16 @@ def positions_backfill(context: AssetExecutionContext) -> MaterializeResult:
 
 # Job names must differ from the asset names: a clash stopped the code location from loading once (see polls_ingestion).
 positions_watch_job = define_asset_job(name="positions_watch_daily", selection=[positions_programme_watch],
+                                       tags={"datalake/queue": "heavy_ingest", "dagster/max_runtime": "3600"},
                                        description="Programme watcher and candidacy detector, then the export for the Mac.")
 positions_votes_job = define_asset_job(name="positions_votes_daily", selection=[positions_votes],
+                                       tags={"datalake/queue": "heavy_ingest", "dagster/max_runtime": "3600"},
                                        description="Ballots of the candidates and their orbit, then the export for the Mac.")
 positions_texts_job = define_asset_job(name="positions_texts_weekly", selection=[positions_texts],
+                                       tags={"datalake/queue": "heavy_ingest", "dagster/max_runtime": "7200"},
                                        description="New speeches and debates of the candidates and their orbit, then the export for the Mac.")
 positions_backfill_job = define_asset_job(name="positions_backfill_manual", selection=[positions_backfill],
+                                          tags={"datalake/queue": "heavy_ingest"},
                                           description="First full collection. Run by hand.")
 
 
@@ -281,8 +285,8 @@ def positions_watch_schedule(context: ScheduleEvaluationContext):
     yield RunRequest(run_key=f"positions-watch-{context.scheduled_execution_time:%Y%m%d}")
 
 
-@schedule(job=positions_votes_job, cron_schedule="10 5 * * *", default_status=DefaultScheduleStatus.RUNNING,
-          description="Daily at 05:10 UTC: the Sénat's dumps are rebuilt before 05:00, the Assemblée's overnight.")
+@schedule(job=positions_votes_job, cron_schedule="22 5 * * *", default_status=DefaultScheduleStatus.RUNNING,
+          description="Daily at 05:22 UTC (staggered off the 05:10 ai_platform_window + jellyfin_searches burst): the Sénat's dumps are rebuilt before 05:00, the Assemblée's overnight.")
 def positions_votes_schedule(context: ScheduleEvaluationContext):
     yield RunRequest(run_key=f"positions-votes-{context.scheduled_execution_time:%Y%m%d}")
 

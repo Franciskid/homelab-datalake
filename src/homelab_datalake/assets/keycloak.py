@@ -207,6 +207,7 @@ def keycloak_raw(context: AssetExecutionContext, lake: LakeStorage) -> Materiali
 
 keycloak_job = define_asset_job(
     name="keycloak", selection=[keycloak_raw],
+    tags={"datalake/queue": "partition_ingest", "dagster/max_runtime": "1800"},
     description="Land one day of Keycloak sign-in and admin events.",
 )
 

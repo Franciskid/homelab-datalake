@@ -304,3 +304,60 @@ def test_only_runs_older_than_the_container_are_orphans():
     after = SimpleNamespace(start_time=started + 60)
     unknown = SimpleNamespace(start_time=None)
     assert orphans.orphaned([before, racing, after, unknown], started) == [before]
+
+
+# --- bounded concurrency and schema contracts (27 Nov 2026 incident) ------------
+
+def test_dagster_yaml_bounds_concurrent_runs_and_queues():
+    """23-27 Nov 2026: 7 concurrent ai_platform_window runs + 05:10 burst OOM-killed
+    the 8 GB daemon container every morning. Concurrency must stay bounded by queue."""
+    from pathlib import Path
+
+    import yaml
+
+    cfg = yaml.safe_load((Path(__file__).resolve().parents[1] / "dagster.yaml").read_text())
+    coord = cfg["run_coordinator"]["config"]
+    assert coord["max_concurrent_runs"] <= 4
+    limits = {(e["key"], e["value"]): e["limit"] for e in coord["tag_concurrency_limits"]}
+    assert limits[("datalake/queue", "analytics")] == 1
+    assert limits[("datalake/queue", "ai_platform")] == 1
+    assert limits[("datalake/queue", "heavy_ingest")] == 1
+    assert limits[("datalake/queue", "partition_ingest")] <= 2
+
+
+def test_ai_platform_jobs_serialize_in_process_on_shared_queue():
+    """ai_platform_window, snapshot, and sweep must share the limit-1 ai_platform queue
+    and run in-process so they stay within datalake_ro CONNECTION LIMIT 3 and 8 GB RAM."""
+    import shutil
+
+    if shutil.which("dbt") is None:
+        pytest.skip("definitions requires dbt on PATH")
+
+    from dagster import in_process_executor
+
+    from homelab_datalake.definitions import (
+        ai_platform_snapshot_job,
+        ai_platform_sweep_job,
+        ai_platform_window_job,
+    )
+
+    for job in (ai_platform_snapshot_job, ai_platform_window_job, ai_platform_sweep_job):
+        assert job.tags.get("datalake/queue") == "ai_platform", job.name
+        assert "dagster/max_runtime" in job.tags, job.name
+        assert job.executor_def is in_process_executor, job.name
+
+
+def test_camera_event_lifecycle_accepts_observed():
+    """26 Nov 2026: homelab_camera added lifecycle='observed' for DVR-reviewed outage
+    recovery anchors; fct_camera_event must accept it rather than failing analytics_hourly."""
+    from pathlib import Path
+
+    import yaml
+
+    marts = yaml.safe_load(
+        (Path(__file__).resolve().parents[1] / "dbt/models/marts/_marts.yml").read_text()
+    )
+    cam = next(m for m in marts["models"] if m["name"] == "fct_camera_event")
+    lifecycle = next(c for c in cam["columns"] if c["name"] == "lifecycle")
+    accepted = next(t["accepted_values"]["values"] for t in lifecycle["tests"] if isinstance(t, dict) and "accepted_values" in t)
+    assert set(accepted) >= {"confirmed", "dismissed", "candidate", "observed"}
