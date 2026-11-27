@@ -190,9 +190,20 @@ def test_only_https_is_fetched():
         asset.http_fetch("http://example.test/a.pdf")
 
 
-def test_schedule_is_daily_after_the_official_statistics():
-    assert asset.polls_ingestion_schedule.cron_schedule == "10 6 * * *"
-    assert asset.polls_ingestion_job.name == "polls_ingestion_daily"  # must differ from the asset name (Dagster rejects the clash)
+def test_schedule_runs_every_half_hour_by_day_and_hourly_at_night():
+    assert asset.polls_ingestion_schedule.cron_schedule == ["5,35 5-22 * * *", "5 23,0-4 * * *"]
+
+
+def test_only_the_morning_run_may_spend_firecrawl_cloud_credits():
+    from datetime import datetime, timezone
+    from dagster import build_schedule_context
+    tags = lambda h, m: next(iter(asset.polls_ingestion_schedule(build_schedule_context(
+        scheduled_execution_time=datetime(2026, 11, 27, h, m, tzinfo=timezone.utc))))).tags
+    assert tags(6, 5)[asset.CLOUD_TAG] == "on"
+    assert tags(18, 35)[asset.CLOUD_TAG] == "off"
+    keys = {next(iter(asset.polls_ingestion_schedule(build_schedule_context(
+        scheduled_execution_time=datetime(2026, 11, 27, h, m, tzinfo=timezone.utc))))).run_key for h, m in [(6, 5), (6, 35), (7, 5)]}
+    assert len(keys) == 3
 
 
 def test_the_vendored_copy_is_the_one_in_politico():

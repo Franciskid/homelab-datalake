@@ -144,7 +144,17 @@ def polls_ingestion(context: AssetExecutionContext) -> MaterializeResult:
         raise RuntimeError(f"poll export directory {directory} is not mounted")
     with (directory / ".polls.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        export = run_job(http_fetch, directory, now, context.log)
+        # Frequent runs never spend Firecrawl cloud credits: HTTP and Firecrawl Local only (fetch_pages reads this path).
+        saved = os.environ.get("POLLS_FIRECRAWL_KEY_FILE")
+        if context.run.tags.get(CLOUD_TAG) == "off":
+            os.environ["POLLS_FIRECRAWL_KEY_FILE"] = "/nonexistent/firecrawl.key"
+        try:
+            export = run_job(http_fetch, directory, now, context.log)
+        finally:
+            if saved is None:
+                os.environ.pop("POLLS_FIRECRAWL_KEY_FILE", None)
+            else:
+                os.environ["POLLS_FIRECRAWL_KEY_FILE"] = saved
         exported = str(write_export(directory, export))
         queue = str(write_export(directory, {"generated_at": export["generated_at"], "review": export["review"],
                                             "pending_notices": export["pending_notices"]}, "polls-review.json"))
@@ -182,11 +192,22 @@ polls_ingestion_job = define_asset_job(
 )
 
 
-@schedule(job=polls_ingestion_job, cron_schedule="10 6 * * *", default_status=DefaultScheduleStatus.RUNNING,
-          description=("Daily at 06:10 UTC, after the official statistics (05:40). The Commission des sondages publishes a notice a "
-                       "day or two after a poll; the institutes' own pages are usually earlier, so a morning read is never more than a day late."))
+# Every 30 minutes from 05:05 to 22:35 UTC, hourly at night (owner, 27 Nov 2026: "the moment a poll is out we must have
+# it"). A daily read left OpinionWay's 26 Nov poll off the site until the next morning. Each run skips every URL an
+# earlier run already settled, so a quiet run is ~15 listing pages and costs nothing; ~41 runs a day stays gentle on the
+# institutes' sites. The Firecrawl cloud fallback (paid credits) is only allowed on the 06:05 run.
+POLLS_CRON = ["5,35 5-22 * * *", "5 23,0-4 * * *"]
+CLOUD_RUN = (6, 5)
+CLOUD_TAG = "polls/firecrawl_cloud"
+
+
+@schedule(job=polls_ingestion_job, cron_schedule=POLLS_CRON, default_status=DefaultScheduleStatus.RUNNING,
+          description=("Every 30 minutes from 05:05 to 22:35 UTC and hourly at night: a new poll reaches the site within half an "
+                       "hour of its PDF appearing on the institute's page, the Commission des sondages list or Wikipedia."))
 def polls_ingestion_schedule(context: ScheduleEvaluationContext):
-    yield RunRequest(run_key=f"polls-ingestion-{context.scheduled_execution_time:%Y%m%d}")
+    at = context.scheduled_execution_time
+    cloud = "on" if (at.hour, at.minute) == CLOUD_RUN else "off"
+    yield RunRequest(run_key=f"polls-ingestion-{at:%Y%m%d-%H%M}", tags={CLOUD_TAG: cloud})
 
 
 ASSETS = [polls_ingestion]
