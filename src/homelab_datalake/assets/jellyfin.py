@@ -1839,3 +1839,173 @@ def jellyfin_searches_raw(context: AssetExecutionContext, lake: LakeStorage):
         severity=AssetCheckSeverity.WARN,
         metadata={"fields": MetadataValue.text(", ".join(sorted(unmapped)) or "none")},
     )
+
+
+# jellyfin_searches_hourly_schedule only re-reads a 3-hour window (`current`, `-1h`,
+# `-2h`). On 28 Nov 2026 a 3h50m DNS outage left 15:00 and 16:00 aged out of that window
+# before connectivity returned. Mirroring `jellyfin_playback_recent_raw`, this asset
+# sweeps a 48-hour window in one paged query and settles every hour in it, writing only
+# hours that are missing or whose entries/results changed.
+RECENT_SEARCHES_HOURS = 48
+
+_SEARCH_CONTENT = [f.name for f in _SEARCH_SCHEMA if f.name != "_extracted_at"]
+_SEARCH_RESULT_CONTENT = [f.name for f in _SEARCH_RESULT_SCHEMA if f.name != "_extracted_at"]
+
+
+class RecentSearchesConfig(Config):
+    hours_back: int = RECENT_SEARCHES_HOURS
+
+
+def _search_content(rows: list[dict], key_fn, fields: list[str]) -> dict:
+    return {
+        key_fn(row): tuple(row.get(name) for name in fields)
+        for row in rows
+        if key_fn(row) is not None
+    }
+
+
+def _settle_search_hour(
+    lake: LakeStorage,
+    hour: datetime,
+    entries: list[dict],
+    results: list[dict],
+    extracted_at: datetime,
+) -> bool:
+    """Merge one hour of a fresh search-log read into the lake, writing only if missing or changed."""
+    stamped_entries = [
+        {
+            **row,
+            "partition_hour": hour,
+            "dt": row["searched_at"].date() if row.get("searched_at") else hour.date(),
+            "_extracted_at": extracted_at,
+        }
+        for row in entries
+    ]
+    stamped_results = [
+        {
+            **row,
+            "partition_hour": hour,
+            "dt": row["searched_at"].date() if row.get("searched_at") else hour.date(),
+            "_extracted_at": extracted_at,
+        }
+        for row in results
+    ]
+    projected_entries, _ = project(stamped_entries, _SEARCH_SCHEMA)
+    projected_results, _ = project(stamped_results, _SEARCH_RESULT_SCHEMA)
+
+    entries_prefix = f"{SEARCHES_PREFIX}/partition_hour={hour:%Y-%m-%dT%H:00:00}"
+    entries_key = f"{entries_prefix}/data.parquet"
+    results_prefix = f"{SEARCH_RESULTS_PREFIX}/partition_hour={hour:%Y-%m-%dT%H:00:00}"
+    results_key = f"{results_prefix}/data.parquet"
+
+    entries_exists = lake.holds_parquet(entries_prefix)
+    results_exists = lake.holds_parquet(results_prefix)
+
+    existing_entries = _read_raw_rows(lake, entries_key, _SEARCH_SCHEMA) if entries_exists else []
+    merged_entries, _ = _merge_keyed(
+        existing_entries, projected_entries, _SEARCH_SCHEMA, _search_entry_key
+    )
+    existing_results = _read_raw_rows(lake, results_key, _SEARCH_RESULT_SCHEMA) if results_exists else []
+    merged_results, _ = _merge_keyed(
+        existing_results, projected_results, _SEARCH_RESULT_SCHEMA, _search_result_key
+    )
+
+    changed = False
+    if not entries_exists or (
+        _search_content(merged_entries, _search_entry_key, _SEARCH_CONTENT)
+        != _search_content(existing_entries, _search_entry_key, _SEARCH_CONTENT)
+    ):
+        lake.delete_prefix(entries_prefix)
+        lake.write_table(entries_key, pa.Table.from_pylist(merged_entries, schema=_SEARCH_SCHEMA))
+        changed = True
+
+    if not results_exists or (
+        _search_content(merged_results, _search_result_key, _SEARCH_RESULT_CONTENT)
+        != _search_content(existing_results, _search_result_key, _SEARCH_RESULT_CONTENT)
+    ):
+        lake.delete_prefix(results_prefix)
+        lake.write_table(
+            results_key, pa.Table.from_pylist(merged_results, schema=_SEARCH_RESULT_SCHEMA)
+        )
+        changed = True
+
+    return changed
+
+
+@asset(
+    group_name="jellyfin",
+    compute_kind="python",
+    retry_policy=RetryPolicy(max_retries=2, delay=30),
+    description=(
+        "Re-reads the last `hours_back` hours (48 by default) of AI Search log entries in "
+        "one paged query and merges them into jellyfin_searches_raw's hourly partitions, "
+        "writing only hours that are missing or changed. Covers outages longer than the "
+        "hourly schedule's 3-hour window."
+    ),
+)
+def jellyfin_searches_recent_raw(
+    context: AssetExecutionContext, config: RecentSearchesConfig, lake: LakeStorage
+):
+    if config.hours_back < 1:
+        raise ValueError("hours_back must be at least 1")
+    base_url = os.environ.get("JELLYFIN_URL", "")
+    api_key = os.environ.get("JELLYFIN_API_KEY", "")
+    if not base_url or not api_key:
+        raise ValueError("JELLYFIN_URL and JELLYFIN_API_KEY are required")
+    salt = os.environ.get("CLIENT_IP_HASH_SALT", "")
+    if not salt:
+        raise ValueError(
+            "CLIENT_IP_HASH_SALT is not set. Refusing to run rather than write "
+            "reversible client hashes. Generate one with: openssl rand -hex 32"
+        )
+
+    end = datetime.now(UTC)
+    floor = datetime.fromisoformat(SEARCHES_START).replace(tzinfo=UTC)
+    start = max(
+        (end - timedelta(hours=config.hours_back)).replace(minute=0, second=0, microsecond=0),
+        floor,
+    )
+    parsed = jellyfin_source.search_log_window(start, end, base_url, api_key, salt)
+    extracted_at = datetime.now(UTC)
+
+    entries_by_hour: dict[datetime, list[dict]] = {}
+    for row in parsed.entries:
+        if row.get("searched_at") is not None:
+            entries_by_hour.setdefault(_playback_hour(row["searched_at"]), []).append(row)
+
+    results_by_hour: dict[datetime, list[dict]] = {}
+    for row in parsed.results:
+        if row.get("searched_at") is not None:
+            results_by_hour.setdefault(_playback_hour(row["searched_at"]), []).append(row)
+
+    # Walk every hour in the window, including quiet hours with 0 searches, so an outage
+    # never leaves missing partition objects behind.
+    last_hour = end.replace(minute=0, second=0, microsecond=0)
+    hours: list[datetime] = []
+    cursor = start
+    while cursor <= last_hour:
+        hours.append(cursor)
+        cursor += timedelta(hours=1)
+
+    rewritten = [
+        hour
+        for hour in hours
+        if _settle_search_hour(
+            lake, hour, entries_by_hour.get(hour, []), results_by_hour.get(hour, []), extracted_at
+        )
+    ]
+    context.log.info(
+        "re-read %s .. %s: %d searches across %d hours, %d hours missing/changed and rewritten",
+        start, end, len(parsed.entries), len(hours), len(rewritten),
+    )
+    yield Output(
+        {"searches": len(parsed.entries), "hours_rewritten": len(rewritten)},
+        metadata={
+            "window_start": MetadataValue.text(start.isoformat()),
+            "window_end": MetadataValue.text(end.isoformat()),
+            "searches_read": len(parsed.entries),
+            "hours_checked": len(hours),
+            "hours_rewritten": len(rewritten),
+            "rewritten": MetadataValue.text(", ".join(f"{h:%Y-%m-%dT%H}" for h in rewritten) or "none"),
+        },
+    )

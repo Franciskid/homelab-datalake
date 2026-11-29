@@ -294,6 +294,7 @@ jellyfin_daily_job = define_asset_job(
             jellyfin.jellyfin_playback_history_raw,
             jellyfin.jellyfin_playback_recent_raw,
             jellyfin.jellyfin_searches_raw,
+            jellyfin.jellyfin_searches_recent_raw,
         )
     ),
     partitions_def=jellyfin.library_partitions,
@@ -334,7 +335,19 @@ jellyfin_playback_history_job = define_asset_job(
 jellyfin_playback_recent_job = define_asset_job(
     name="jellyfin_playback_recent",
     selection=AssetSelection.assets(jellyfin.jellyfin_playback_recent_raw),
+    executor_def=in_process_executor,
+    tags={"datalake/queue": "partition_ingest", "dagster/max_runtime": "1800"},
     description="Re-read the last 48 hours of Playback Reporting rows and settle every hour in them.",
+)
+
+# Backfills any search hours missed during an outage longer than the hourly schedule's
+# 3-hour window; see RECENT_SEARCHES_HOURS in assets/jellyfin.py.
+jellyfin_searches_recent_job = define_asset_job(
+    name="jellyfin_searches_recent",
+    selection=AssetSelection.assets(jellyfin.jellyfin_searches_recent_raw),
+    executor_def=in_process_executor,
+    tags={"datalake/queue": "partition_ingest", "dagster/max_runtime": "1800"},
+    description="Re-read the last 48 hours of AI Search log entries and settle any missing or changed hours.",
 )
 
 jellyfin_playback_job = define_asset_job(
@@ -427,6 +440,19 @@ def jellyfin_playback_hourly_schedule(context: ScheduleEvaluationContext):
             run_key=f"jellyfin-playback-{hour:%Y-%m-%d-%H}-{context.scheduled_execution_time:%Y%m%d%H%M}",
             partition_key=hour.strftime("%Y-%m-%d-%H:%M"),
         )
+
+
+@schedule(
+    job=jellyfin_searches_recent_job,
+    cron_schedule="25 */2 * * *",
+    default_status=DefaultScheduleStatus.RUNNING,
+    description=(
+        "Every two hours at :25, re-read the last 48 hours of AI Search log entries and "
+        "settle any missing or changed hours so outages longer than 3 hours leave no gap."
+    ),
+)
+def jellyfin_searches_recent_schedule(context: ScheduleEvaluationContext):
+    yield RunRequest(run_key=f"jellyfin-searches-recent-{context.scheduled_execution_time:%Y-%m-%dT%H}")
 
 
 @schedule(
@@ -818,6 +844,7 @@ defs = Definitions(
           jellyfin_daily_job, jellyfin_library_items_job, jellyfin_playback_job,
           jellyfin_playback_history_job, jellyfin_playback_recent_job, jellyfin_activity_job,
           jellyfin_activity_history_job, jellyfin_users_job, jellyfin_searches_job,
+          jellyfin_searches_recent_job,
           camera_daily_job, camera_zones_job, analytics_job],
     schedules=[npm_today_hourly_schedule, infra_control_hourly_schedule, npm_daily_schedule, mcp_api_daily_schedule, litellm_daily_schedule,
                ai_platform_snapshot_schedule, ai_platform_window_schedule,
@@ -826,7 +853,7 @@ defs = Definitions(
                jellyfin_library_items_schedule, jellyfin_playback_hourly_schedule,
                jellyfin_playback_recent_schedule,
                jellyfin_activity_schedule, jellyfin_users_schedule,
-               jellyfin_searches_hourly_schedule, camera_daily_schedule,
+               jellyfin_searches_hourly_schedule, jellyfin_searches_recent_schedule, camera_daily_schedule,
                camera_late_arrival_schedule, camera_zones_schedule, analytics_hourly_schedule],
     sensors=[notify_on_failure, resolve_on_recovery, serving_freshness, fail_orphaned_runs],
     resources={

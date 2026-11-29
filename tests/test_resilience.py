@@ -361,3 +361,56 @@ def test_camera_event_lifecycle_accepts_observed():
     lifecycle = next(c for c in cam["columns"] if c["name"] == "lifecycle")
     accepted = next(t["accepted_values"]["values"] for t in lifecycle["tests"] if isinstance(t, dict) and "accepted_values" in t)
     assert set(accepted) >= {"confirmed", "dismissed", "candidate", "observed"}
+
+
+def test_settle_search_hour_fills_missing_and_skips_unchanged(tmp_path):
+    """28 Nov 2026: a 3h50m DNS outage outlasted jellyfin_searches' 3-hour window.
+    The 48-hour recent sweep must backfill missing hours (even quiet ones), merge late
+    arrivals, and leave already-current hours untouched."""
+    from homelab_datalake.assets.jellyfin import (
+        SEARCH_RESULTS_PREFIX,
+        SEARCHES_PREFIX,
+        _settle_search_hour,
+    )
+
+    lake = LakeStorage(local_root=str(tmp_path / "lake"))
+    hour = datetime.datetime(2026, 11, 28, 15, tzinfo=UTC)
+    t1 = datetime.datetime(2026, 11, 28, 19, 25, tzinfo=UTC)
+    t2 = datetime.datetime(2026, 11, 28, 21, 25, tzinfo=UTC)
+
+    # 1. Missing quiet hour -> written once, then skipped on re-read.
+    assert _settle_search_hour(lake, hour, [], [], t1) is True
+    assert lake.holds_parquet(f"{SEARCHES_PREFIX}/partition_hour=2026-11-28T15:00:00")
+    assert lake.holds_parquet(f"{SEARCH_RESULTS_PREFIX}/partition_hour=2026-11-28T15:00:00")
+    assert _settle_search_hour(lake, hour, [], [], t2) is False
+
+    # 2. New entry arrives -> merged and rewritten; identical re-read -> skipped.
+    entry = {"id": 42, "searched_at": datetime.datetime(2026, 11, 28, 15, 12, tzinfo=UTC), "query": "matrix"}
+    result = {"search_id": 42, "searched_at": datetime.datetime(2026, 11, 28, 15, 12, tzinfo=UTC), "position": 0, "name": "The Matrix"}
+    assert _settle_search_hour(lake, hour, [entry], [result], t2) is True
+    assert _settle_search_hour(lake, hour, [entry], [result], t2 + datetime.timedelta(hours=2)) is False
+
+    table = lake.read_table(f"{SEARCHES_PREFIX}/partition_hour=2026-11-28T15:00:00/data.parquet")
+    assert table.column("id").to_pylist() == [42]
+
+
+def test_jellyfin_searches_recent_schedule_is_running_and_in_process():
+    import shutil
+
+    if shutil.which("dbt") is None:
+        pytest.skip("definitions requires dbt on PATH")
+
+    from dagster import DefaultScheduleStatus, in_process_executor
+
+    from homelab_datalake.definitions import (
+        defs,
+        jellyfin_searches_recent_job,
+        jellyfin_searches_recent_schedule,
+    )
+
+    assert jellyfin_searches_recent_job.executor_def is in_process_executor
+    assert jellyfin_searches_recent_job.tags.get("datalake/queue") == "partition_ingest"
+    assert jellyfin_searches_recent_schedule.default_status is DefaultScheduleStatus.RUNNING
+    repo = defs.get_repository_def()
+    assert repo.has_job("jellyfin_searches_recent")
+    assert "jellyfin_searches_recent_schedule" in {s.name for s in repo.schedule_defs}
