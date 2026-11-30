@@ -1,4 +1,4 @@
-# Vendored from the politico repository (scripts/pollslib/pipeline.py, 9df6d55). Do not edit here: change it there and run scripts/vendor-pollslib.py.
+# Vendored from the politico repository (scripts/pollslib/pipeline.py, 6dbf896). Do not edit here: change it there and run scripts/vendor-pollslib.py.
 """From a downloaded report to validated poll records: parse, validate, de-duplicate, classify, merge.
 
 Used by the homelab datalake's daily job (vendored copy) and by scripts/polls-ingest.py in this repository.
@@ -17,7 +17,7 @@ DETAILS_VERSION = 1
 AUTO_PARSERS = {"elabe-full", yougov.FORMAT, harris.FORMAT}
 # Generic table reader: first-round hypotheses of these institutes passed the regression against hand-checked records
 # (scripts/polls-regression.py). Anything else, and every runoff read this way, is review-needed.
-AUTO_GENERIC_INSTITUTES = {"Ifop", "OpinionWay", "YouGov"}
+AUTO_GENERIC_INSTITUTES = {"Ifop", "OpinionWay", "YouGov", "Cluster17"}
 
 
 def pdf_text(pdf) -> str:
