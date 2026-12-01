@@ -1,4 +1,4 @@
-# Vendored from the politico repository (scripts/pollslib/pipeline.py, 6dbf896). Do not edit here: change it there and run scripts/vendor-pollslib.py.
+# Vendored from the politico repository (scripts/pollslib/pipeline.py, 880f774). Do not edit here: change it there and run scripts/vendor-pollslib.py.
 """From a downloaded report to validated poll records: parse, validate, de-duplicate, classify, merge.
 
 Used by the homelab datalake's daily job (vendored copy) and by scripts/polls-ingest.py in this repository.
@@ -9,12 +9,12 @@ import re
 import subprocess
 from datetime import date, datetime, timezone
 
-from . import auto, elabe, harris, validate, yougov
+from . import auto, elabe, harris, ifop, validate, yougov
 from . import tables as pt
 
 DETAILS_VERSION = 1
 # Parsers whose result is published without review when every check passes.
-AUTO_PARSERS = {"elabe-full", yougov.FORMAT, harris.FORMAT}
+AUTO_PARSERS = {"elabe-full", yougov.FORMAT, harris.FORMAT, ifop.FORMAT}
 # Generic table reader: first-round hypotheses of these institutes passed the regression against hand-checked records
 # (scripts/polls-regression.py). Anything else, and every runoff read this way, is review-needed.
 AUTO_GENERIC_INSTITUTES = {"Ifop", "OpinionWay", "YouGov", "Cluster17"}
@@ -32,7 +32,7 @@ def generic_meta(text: str, published: str | None = None) -> dict:
     a "du 3 au 5" whose month sits elsewhere on the page."""
     flat = re.sub(r"\s+", " ", text[:20000])
     out = {}
-    d = re.search(r"du (\d{1,2})(?:er)?(?: ([^\W\d_]+))? au (\d{1,2})(?:er)?(?: ([^\W\d_]+) (20\d\d))?", flat, re.I)
+    d = re.search(r"du (\d{1,2})(?:er)?(?: ([^\W\d_]+))?(?:\s*\([^)]{1,30}\))? au (\d{1,2})(?:er)?(?: ([^\W\d_]+) (20\d\d))?", flat, re.I)
     if d:
         d1, m1, d2, m2, y = d.groups()
         if not (m2 and y):
@@ -107,6 +107,23 @@ def parse_document(pdf, text: str, institute: str, source: str, names: dict, hin
                 poll["client"] = m["client"]
             polls.append((ri, poll))
         return {"parser": harris.FORMAT, "polls": polls, "details": None,
+                "problems": problems + table_problems, "pages": len(pages)}
+    if institute.lower() == "ifop" and ifop.is_ifop_report(pages):
+        rounds, table_problems = ifop.read_pages(pdf, pages, names)
+        polls = []
+        for ri, scenarios in enumerate(rounds):
+            if not scenarios:
+                continue
+            pid = make_id(institute, m.get("start", "?"), m.get("end", "?"), m.get("sample"), ri)
+            sc = [{**s, "id": f"{pid}-h{i}" if ri == 0 else f"{pid}-p{s['page']}" + ("" if i == 1 else f"-{i}")}
+                  for i, s in enumerate(scenarios, 1)]
+            poll = {"id": pid, "institute": institute, "start": m.get("start"), "end": m.get("end"),
+                    "sample": m.get("sample"), "source": source, "scenarios": sc,
+                    "extraction": "primary-pdf", "reviewed": False}
+            if m.get("client"):
+                poll["client"] = m["client"]
+            polls.append((ri, poll))
+        return {"parser": ifop.FORMAT, "polls": polls, "details": None,
                 "problems": problems + table_problems, "pages": len(pages)}
     polls = []
     flags = {"ambiguous": False, "unconfident": False}

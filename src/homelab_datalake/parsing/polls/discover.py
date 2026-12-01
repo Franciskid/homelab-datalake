@@ -1,4 +1,4 @@
-# Vendored from the politico repository (scripts/pollslib/discover.py, 7f8ae77). Do not edit here: change it there and run scripts/vendor-pollslib.py.
+# Vendored from the politico repository (scripts/pollslib/discover.py, 880f774). Do not edit here: change it there and run scripts/vendor-pollslib.py.
 """Where new reports show up: the Commission des sondages list, the institutes' pages, the French Wikipedia table.
 
 Everything here parses text it is given (no network, no files): the caller fetches, so the same code runs on fixtures in
@@ -128,7 +128,7 @@ def article_links(page: str, base: str, pattern: str) -> list[str]:
 # Listing pages and the links worth following. Each is read alone: one that fails or changes layout is reported, not fatal.
 SOURCES = [
     {"institute": "Elabe", "listing": ["https://elabe.fr/tag/presidentielle-2027/"], "article": r"/presidentielle-2027"},
-    {"institute": "Ifop", "listing": ["https://www.ifopgroup.com/?s=pr%C3%A9sidentielle+2027"], "article": r"/article/.*(intentions-de-vote|presidentielle-2027)"},
+    {"institute": "Ifop", "listing": ["https://www.ifopgroup.com/?s=pr%C3%A9sidentielle"], "article": r"/article/.*(intentions-de-vote|presidentielle)"},
     {"institute": "OpinionWay", "listing": ["https://www.opinion-way.com/fr/publications/?publication_format_terms=69"], "article": r"publications/(presitrack|.*presidentielle|.*intentions)"},
     {"institute": "Harris", "listing": ["https://tolunacorporate.com/fr/category/opinion-polls/"], "article": r"/fr/(intentions-de-vote|.*presidentielle)"},
     {"institute": "Cluster17", "listing": ["https://cluster17.com/nos-sondages/"], "article": r"/(.*presidentielle|.*intentions|wp-content/uploads/.*\.pdf)"},
