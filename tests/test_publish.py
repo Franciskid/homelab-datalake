@@ -181,3 +181,52 @@ def test_publishing_does_not_take_the_write_lock(marts_db, lake, tmp_path):
     finally:
         reader.close()
         holder.close()
+
+
+# --- only what changed is rewritten -----------------------------------------------
+#
+# Until 4 Dec 2026 every hourly run rewrote every partition of every curated and mart
+# dataset -- 124 days of 56.7M web requests, among others -- for 12 to 17 minutes of a
+# 20-minute run. Each partition's fingerprint now sits beside it in _partitions.json.
+
+
+def test_a_second_publish_of_the_same_rows_rewrites_nothing(warehouse, lake):
+    dataset = layout.dataset("agg_traffic_daily")
+    assert publish.publish_dataset(warehouse, lake, dataset).written == 3
+    again = publish.publish_dataset(warehouse, lake, dataset)
+    assert (again.written, again.objects, again.rows) == (0, 3, 6)
+
+
+def test_only_the_partition_whose_rows_changed_is_rewritten(warehouse, lake):
+    dataset = layout.dataset("agg_traffic_daily")
+    publish.publish_dataset(warehouse, lake, dataset)
+    warehouse.execute("UPDATE main_marts.agg_traffic_daily SET requests = 99 WHERE requests = 0")
+    warehouse.execute("INSERT INTO main_marts.agg_traffic_daily VALUES (DATE '2026-08-04', 7)")
+    result = publish.publish_dataset(warehouse, lake, dataset)
+    assert (result.written, result.objects) == (2, 4)
+    target = lake.duckdb_scan_target(dataset.prefix)
+    assert duckdb.connect().execute(
+        f"SELECT sum(requests) FROM read_parquet('{target}')"  # noqa: S608
+    ).fetchone()[0] == 99 + 1 + 2 + 3 + 4 + 5 + 7
+
+
+def test_a_partition_whose_object_went_missing_is_written_again(warehouse, lake):
+    dataset = layout.dataset("agg_traffic_daily")
+    publish.publish_dataset(warehouse, lake, dataset)
+    (Path(lake.local_root) / dataset.prefix / "partition_date=2026-08-02" / "data.parquet").unlink()
+    assert publish.publish_dataset(warehouse, lake, dataset).written == 1
+
+
+def test_a_new_column_rewrites_every_partition(warehouse, lake):
+    dataset = layout.dataset("agg_traffic_daily")
+    publish.publish_dataset(warehouse, lake, dataset)
+    warehouse.execute("ALTER TABLE main_marts.agg_traffic_daily ADD COLUMN note VARCHAR")
+    assert publish.publish_dataset(warehouse, lake, dataset).written == 3
+
+
+def test_an_unpartitioned_view_is_rewritten_only_when_it_changes(warehouse, lake):
+    dataset = layout.dataset("stg_tmdb_titles")
+    assert publish.publish_dataset(warehouse, lake, dataset).written == 1
+    assert publish.publish_dataset(warehouse, lake, dataset).written == 0
+    warehouse.execute("CREATE OR REPLACE VIEW main_staging.stg_tmdb_titles AS SELECT 2 AS tmdb_id")
+    assert publish.publish_dataset(warehouse, lake, dataset).written == 1

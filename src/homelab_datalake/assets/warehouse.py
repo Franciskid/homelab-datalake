@@ -12,6 +12,7 @@ out to a mart -- so "what feeds this number" is a question the UI answers, rathe
 than one somebody answers by reading two projects side by side.
 """
 
+import hashlib
 import os
 import time
 from datetime import UTC, datetime
@@ -265,6 +266,85 @@ def load_table(con, lake: LakeStorage, name: str, prefix: str, schema: pa.Schema
     add_declared_columns(con, f"raw.{name}", schema, log)
 
 
+def _prefix_url(lake: LakeStorage, prefix: str) -> str:
+    """The front of every key `parquet_objects` returns for this prefix."""
+    return f"s3://{lake.bucket}/{prefix}" if lake.uses_s3 else str((Path(lake.local_root) / prefix).resolve())
+
+
+def _sql_list(values) -> str:
+    return "[" + ", ".join("'" + v.replace("'", "''") + "'" for v in values) + "]"
+
+
+def object_row_counts(con, objects) -> dict[str, int]:
+    """Rows in each Parquet object, from its footer: no data is read."""
+    if not objects:
+        return {}
+    return dict(con.execute(
+        f"SELECT file_name, num_rows FROM parquet_file_metadata({_sql_list(sorted(objects))})"  # noqa: S608
+    ).fetchall())
+
+
+def _hive_values(prefix_url: str, obj: str) -> list[tuple[str, str]] | None:
+    """The `column=value` directories between a prefix and an object, or None if there are none."""
+    parts = obj[len(prefix_url):].strip("/").split("/")[:-1]
+    pairs = [tuple(part.split("=", 1)) for part in parts]
+    if not pairs or any(len(pair) != 2 for pair in pairs):
+        return None
+    return pairs
+
+
+def load_changed_partitions(
+    con, name: str, prefix_url: str, now: dict[str, str], before: dict[str, tuple[str, int]], log,
+) -> dict[str, tuple[str, int]] | None:
+    """Replace only the partitions whose objects changed. None when it cannot be done safely.
+
+    npm_access is 57M rows in 321 objects; an hour adds or replaces one or two. Reloading
+    all of it to take in those was most of warehouse_tables' 3.5 to 6.5 minutes. The rows
+    of a changed partition are found by its hive values (`host=x/dt=y`), deleted, and its
+    current objects read in. The table must then hold exactly as many rows as the footers
+    of all its objects say, or the change is rolled back and the caller reloads it whole.
+    """
+    changed = {obj for obj in now if before.get(obj, ("",))[0] != now[obj]} | (before.keys() - now.keys())
+    if not changed:
+        return {obj: (now[obj], before[obj][1]) for obj in now}
+    partitions = {}
+    for obj in changed:
+        values = _hive_values(prefix_url, obj)
+        if values is None:
+            return None
+        partitions[obj.rsplit("/", 1)[0]] = values
+    added = [obj for obj in now if obj.rsplit("/", 1)[0] in partitions]
+    counts = object_row_counts(con, added)
+    after = {
+        obj: (now[obj], counts[obj] if obj in counts else before[obj][1]) for obj in now
+    }
+    con.execute("BEGIN")
+    try:
+        for values in partitions.values():
+            where = " AND ".join(f'"{column}"::VARCHAR = ?' for column, _ in values)
+            con.execute(f"DELETE FROM raw.{name} WHERE {where}", [v for _, v in values])  # noqa: S608
+        if added:
+            con.execute(
+                f"INSERT INTO raw.{name} BY NAME SELECT * FROM read_parquet("  # noqa: S608
+                f"{_sql_list(added)}, union_by_name=true, hive_partitioning=true)"
+            )
+        held = con.execute(f"SELECT count(*) FROM raw.{name}").fetchone()[0]  # noqa: S608
+        expected = sum(count for _, count in after.values())
+        if held != expected:
+            log.warning("raw.%s: %d rows after a partial load, %d expected; reloading it whole",
+                        name, held, expected)
+            con.execute("ROLLBACK")
+            return None
+        con.execute("COMMIT")
+    except duckdb.Error as error:
+        con.execute("ROLLBACK")
+        log.warning("raw.%s: partial load failed (%s); reloading it whole", name, str(error)[:200])
+        return None
+    log.info("raw.%s: replaced %d of %d partitions", name, len(partitions),
+             len({obj.rsplit("/", 1)[0] for obj in now}))
+    return after
+
+
 def add_declared_columns(con, table: str, schema: pa.Schema, log) -> None:
     """Add, as NULL, every declared column no landed partition holds yet.
 
@@ -386,22 +466,38 @@ def warehouse_tables(context: AssetExecutionContext, lake: LakeStorage):
             # old table), it is not recorded as loaded, so the next run tries again, and
             # analytics_build_health fails the run once everything else is published.
             try:
+                objects = lake.parquet_objects(prefix)
                 current = rebuild_state.fingerprint(
-                    lake.parquet_fingerprint(prefix),
+                    hashlib.sha256("\n".join(sorted(f"{k} {v}" for k, v in objects.items())).encode()).hexdigest(),
                     load_statement(name, lake.duckdb_scan_target(prefix)),
                 )
                 if known.get(name) != current or name not in existing:
-                    try:
-                        load_table(con, lake, name, prefix, schema, context.log)
-                    except Exception:  # noqa: BLE001 - retried once, then the outer handler records it
-                        # Once, after a pause. An ingest rewriting an hour of the same
-                        # prefix while this reads it fails the read with whatever
-                        # half-written bytes it got (21 Nov 2026, 22:05: the hourly
-                        # playback ingest under a late analytics run). The next read
-                        # sees whole objects.
-                        context.log.warning("raw.%s failed to load; retrying once in 20 s", name)
-                        time.sleep(LOAD_RETRY_SECONDS)
-                        load_table(con, lake, name, prefix, schema, context.log)
+                    after = None
+                    before = rebuild_state.loaded_objects(con, name)
+                    if name in existing and before and objects and name not in _LATEST_BY:
+                        after = load_changed_partitions(
+                            con, name, _prefix_url(lake, prefix), objects, before, context.log,
+                        )
+                    if after is None:
+                        rebuild_state.forget_objects(con, name)
+                        try:
+                            load_table(con, lake, name, prefix, schema, context.log)
+                        except Exception:  # noqa: BLE001 - retried once, then the outer handler records it
+                            # Once, after a pause. An ingest rewriting an hour of the same
+                            # prefix while this reads it fails the read with whatever
+                            # half-written bytes it got (21 Nov 2026, 22:05: the hourly
+                            # playback ingest under a late analytics run). The next read
+                            # sees whole objects.
+                            context.log.warning("raw.%s failed to load; retrying once in 20 s", name)
+                            time.sleep(LOAD_RETRY_SECONDS)
+                            load_table(con, lake, name, prefix, schema, context.log)
+                        if name not in _LATEST_BY:
+                            # Window tables keep one copy of a row out of several objects,
+                            # so their row count is not their objects'; they reload whole.
+                            footers = object_row_counts(con, objects)
+                            after = {obj: (objects[obj], footers[obj]) for obj in objects if obj in footers}
+                    if after:
+                        rebuild_state.record_objects(con, name, after)
                     rebuild_state.record_loaded(con, name, current)
                     reloaded.add(name)
             except Exception as error:

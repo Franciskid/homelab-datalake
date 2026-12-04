@@ -279,21 +279,27 @@ class LakeStorage(ConfigurableResource):
         Raises if the bucket cannot answer, so an outage can never read as "unchanged".
         The trailing slash keeps `access` from also matching `access_rejects`.
         """
-        entries: list[str] = []
+        entries = [f"{key} {identity}" for key, identity in self.parquet_objects(prefix).items()]
+        return hashlib.sha256("\n".join(sorted(entries)).encode()).hexdigest()
+
+    def parquet_objects(self, prefix: str) -> dict[str, str]:
+        """Each Parquet object under a prefix, keyed by path, with what changes when it is
+        replaced (ETag and size on S3, mtime and size on disk). Raises if the bucket
+        cannot answer. Keys are what duckdb_scan_target's glob returns as `filename`.
+        """
+        found: dict[str, str] = {}
         if self.uses_s3:
             pages = self._client().get_paginator("list_objects_v2")
             for page in pages.paginate(Bucket=self.bucket, Prefix=f"{prefix}/"):
-                entries += [
-                    f"{obj['Key']} {obj['ETag']} {obj['Size']}"
-                    for obj in page.get("Contents", [])
-                    if obj["Key"].endswith(".parquet")
-                ]
+                for obj in page.get("Contents", []):
+                    if obj["Key"].endswith(".parquet"):
+                        found[f"s3://{self.bucket}/{obj['Key']}"] = f"{obj['ETag']} {obj['Size']}"
         else:
             root = Path(self.local_root) / prefix
             for path in root.rglob("*.parquet") if root.exists() else ():
                 stat = path.stat()
-                entries.append(f"{path.as_posix()} {stat.st_mtime_ns} {stat.st_size}")
-        return hashlib.sha256("\n".join(sorted(entries)).encode()).hexdigest()
+                found[str(path.resolve())] = f"{stat.st_mtime_ns} {stat.st_size}"
+        return found
 
     def holds_parquet(self, prefix: str) -> bool:
         """Whether Parquet has landed under a prefix. Raises if the bucket cannot answer.

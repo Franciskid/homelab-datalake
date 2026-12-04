@@ -107,6 +107,10 @@ def ensure(con: duckdb.DuckDBPyConnection) -> None:
     con.execute(
         f"CREATE TABLE IF NOT EXISTS {SCHEMA}.meta (key VARCHAR PRIMARY KEY, value VARCHAR);"
     )
+    con.execute(
+        f"CREATE TABLE IF NOT EXISTS {SCHEMA}.objects "
+        "(name VARCHAR, object VARCHAR, identity VARCHAR, row_count BIGINT, PRIMARY KEY (name, object));"
+    )
 
 
 def _meta(con: duckdb.DuckDBPyConnection) -> dict[str, str]:
@@ -141,6 +145,7 @@ def begin_load(
         return False
     con.execute("BEGIN")
     con.execute(f"UPDATE {SCHEMA}.sources SET loaded = NULL, built = NULL")  # noqa: S608
+    con.execute(f"DELETE FROM {SCHEMA}.objects")  # noqa: S608
     _set_meta(con, "code_version", code)
     _set_meta(con, "full_build_pending", "1")
     # Only a run that was due by the clock settles the day. A deploy at noon must not
@@ -165,6 +170,27 @@ def record_loaded(con: duckdb.DuckDBPyConnection, name: str, value: str) -> None
         "ON CONFLICT (name) DO UPDATE SET loaded = excluded.loaded",
         [name, value],
     )
+
+
+def loaded_objects(con: duckdb.DuckDBPyConnection, name: str) -> dict[str, tuple[str, int]]:
+    """The objects a raw table was last read from, each with its identity and row count."""
+    rows = con.execute(
+        f"SELECT object, identity, row_count FROM {SCHEMA}.objects WHERE name = ?", [name]  # noqa: S608
+    ).fetchall()
+    return {obj: (identity, count) for obj, identity, count in rows}
+
+
+def record_objects(con: duckdb.DuckDBPyConnection, name: str, objects: dict[str, tuple[str, int]]) -> None:
+    con.execute(f"DELETE FROM {SCHEMA}.objects WHERE name = ?", [name])  # noqa: S608
+    if objects:
+        con.executemany(
+            f"INSERT INTO {SCHEMA}.objects VALUES (?, ?, ?, ?)",  # noqa: S608
+            [[name, obj, identity, count] for obj, (identity, count) in objects.items()],
+        )
+
+
+def forget_objects(con: duckdb.DuckDBPyConnection, name: str) -> None:
+    con.execute(f"DELETE FROM {SCHEMA}.objects WHERE name = ?", [name])  # noqa: S608
 
 
 def pending(path: str | None = None) -> Pending:

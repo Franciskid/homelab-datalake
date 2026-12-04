@@ -1,3 +1,9 @@
+{#- Incremental by day. An hourly run rebuilds the last three days, which is where new
+    and late rows land; the daily full build (dbt_marts passes --full-refresh) and any
+    code or inventory change rebuild every day. Until 4 Dec 2026 this rebuilt 57M rows
+    every hour. -#}
+{{ config(materialized='incremental', incremental_strategy='delete+insert', unique_key='partition_date') }}
+
 -- The request-grain fact table. One row per HTTP request.
 --
 -- Kept at full grain rather than pre-aggregated: at ~34 MB/day this is small enough
@@ -78,3 +84,6 @@ select
     log_format
 
 from {{ ref('int_npm_requests') }}
+{% if is_incremental() %}
+    where partition_date >= (select max(partition_date) - 2 from {{ this }})
+{% endif %}

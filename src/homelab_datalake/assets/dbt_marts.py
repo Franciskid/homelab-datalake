@@ -103,7 +103,8 @@ def _failures(*invocations) -> tuple[list[dict[str, str]], list[str]]:
             "name": node.get("name") or unique_id,
             "detail": f"{status}: {str(result.get('message') or '')[:300]}",
         })
-        if unique_id.startswith("test."):
+        holds_back = node.get("config", {}).get("meta", {}).get("holds_back_data", True)
+        if unique_id.startswith("test.") and holds_back:
             for parent in manifest.get("parent_map", {}).get(unique_id, []):
                 if parent.startswith("model."):
                     model = nodes.get(parent, {})
@@ -147,7 +148,12 @@ def _build(context, dbt: DbtCliResource, args: list[str], seen: set | None = Non
     return produced, invocation
 
 
-def _retry_errored(context, dbt: DbtCliResource, invocation, seen: set):
+def _full_refresh(args: list[str]) -> list[str]:
+    """A full build rebuilds incremental models from scratch, and so does its retry."""
+    return ["--full-refresh"] if "--full-refresh" in args else []
+
+
+def _retry_errored(context, dbt: DbtCliResource, invocation, seen: set, retrying: list[str]):
     """Build once more, alone and one model at a time, whatever could not run.
 
     A model that runs out of memory usually did so beside three others sharing the same
@@ -165,7 +171,7 @@ def _retry_errored(context, dbt: DbtCliResource, invocation, seen: set):
         "dbt: %d node(s) could not run; retrying them and what depends on them alone, "
         "one thread: %s", len(errored), ", ".join(e.split(".")[-1] for e in errored[:20]),
     )
-    args = ["build", "--threads", "1", "--indirect-selection", "empty"]
+    args = ["build", "--threads", "1", "--indirect-selection", "empty", *_full_refresh(retrying)]
     if plan.exclude:
         args += ["--exclude", " ".join(plan.exclude)]
     return (yield from _build(context, dbt, args, seen))
@@ -174,7 +180,7 @@ def _retry_errored(context, dbt: DbtCliResource, invocation, seen: set):
 def _build_and_retry(context, dbt: DbtCliResource, args: list[str], seen: set):
     """A build, then one retry of whatever could not run. Returns (produced, invocations)."""
     produced, first = yield from _build(context, dbt, args, seen)
-    retried, second = yield from _retry_errored(context, dbt, first, seen)
+    retried, second = yield from _retry_errored(context, dbt, first, seen, args)
     return produced | retried, (first,) if second is None else (first, second)
 
 
@@ -221,8 +227,11 @@ def dbt_marts(context: AssetExecutionContext, dbt: DbtCliResource):
 
     plan = rebuild_state.pending()
     if plan.full:
+        # --full-refresh: the incremental models (fct_http_request, int_npm_requests)
+        # rebuild only their last days on an hourly run. The daily full build, and any
+        # code or inventory change, rebuilds them whole.
         context.log.info("full build")
-        produced, invocations = yield from _build_and_retry(context, dbt, ["build"], set())
+        produced, invocations = yield from _build_and_retry(context, dbt, ["build", "--full-refresh"], set())
         failures = yield from _settle(context, definition, produced, invocations)
         # Left pending on a failure, so the next run tries the same build again. What
         # did build is still published (record_partial_build).

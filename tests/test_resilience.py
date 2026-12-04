@@ -8,6 +8,7 @@ queue for five days; and the owner heard about none of it after the first push.
 import datetime
 import os
 from datetime import UTC
+from pathlib import Path
 from types import SimpleNamespace
 
 import duckdb
@@ -141,6 +142,20 @@ def test_a_failed_test_holds_back_the_model_it_tests():
     failures, held = dbt_marts._failures(_Invocation(results, manifest))
     assert [f["name"] for f in failures] == ["accepted_values_src"]
     assert held == ["stg_official"]
+
+
+def test_a_test_marked_not_to_hold_back_data_is_reported_and_holds_nothing():
+    """4 Dec 2026: an undescribed column held cameras, traffic and Jellyfin back an hour."""
+    sql = (Path(__file__).resolve().parents[1] / "dbt" / "tests" / "assert_every_column_is_documented.sql").read_text()
+    assert "'holds_back_data': false" in sql
+    manifest = {
+        "nodes": {"test.p.docs": {"name": "docs", "config": {"meta": {"holds_back_data": False}}}},
+        "parent_map": {"test.p.docs": ["model.p.agg_camera_activity_daily", "model.p.agg_traffic_daily"]},
+    }
+    failures, held = dbt_marts._failures(
+        _Invocation([{"unique_id": "test.p.docs", "status": "fail", "message": "Got 17 results"}], manifest)
+    )
+    assert [f["name"] for f in failures] == ["docs"] and held == []
 
 
 def test_a_model_error_fails_without_holding_anything_back():

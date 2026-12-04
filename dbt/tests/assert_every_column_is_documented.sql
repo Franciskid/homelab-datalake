@@ -21,6 +21,12 @@
 -- natural pressure to document -- nobody writes a source column, so nobody notices one
 -- appearing.
 
+-- A failure here is reported, but it holds no table back. The leaves above are named
+-- only for ordering; a missing description says nothing about their rows, and on
+-- 4 Dec 2026 an undescribed new column held cameras, traffic, spend and Jellyfin
+-- at the previous hour's copy for no reason. See dbt_marts._failures.
+{{ config(meta={'holds_back_data': false}) }}
+
 -- depends_on: {{ ref('agg_traffic_daily') }}
 -- depends_on: {{ ref('agg_llm_spend_daily') }}
 -- depends_on: {{ ref('agg_camera_activity_daily') }}

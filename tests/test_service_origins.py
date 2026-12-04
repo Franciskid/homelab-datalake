@@ -57,6 +57,8 @@ def classified():
     con.execute("create table requests (npm_instance varchar, requested_at timestamptz, client_address varchar, client_trust varchar, is_internal boolean, user_agent varchar, path varchar, host_is_address boolean)")
     sql = jinja2.Template((DBT / "models/intermediate/int_npm_requests.sql").read_text()).render(
         ref=lambda name: "requests" if name == "stg_npm_access" else "registry",
+        config=lambda **_: "",
+        is_incremental=lambda: False,
     )
 
     def run(address="203.0.113.8", ua="Blackbox-Exporter/1.0", path="/health",

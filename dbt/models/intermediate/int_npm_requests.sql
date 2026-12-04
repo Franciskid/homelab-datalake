@@ -1,3 +1,9 @@
+{#- Incremental by day. An hourly run rebuilds the last three days, which is where new
+    and late rows land; the daily full build (dbt_marts passes --full-refresh) and any
+    code or inventory change rebuild every day. Until 4 Dec 2026 this rebuilt 57M rows
+    every hour. -#}
+{{ config(materialized='incremental', incremental_strategy='delete+insert', unique_key='partition_date') }}
+
 -- Request rows with the two derived dimensions the marts actually group by.
 --
 -- Bot classification is deliberately conservative and user-agent based only. The
@@ -9,6 +15,9 @@
 with requests as (
 
     select * from {{ ref('stg_npm_access') }}
+{% if is_incremental() %}
+    where partition_date >= (select max(partition_date) - 2 from {{ this }})
+{% endif %}
 
 ),
 

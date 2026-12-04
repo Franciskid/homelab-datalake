@@ -1712,6 +1712,12 @@ sources:
             description: How many frames were successfully decoded. May be less than the number of entries in `metadata`'s original images list if any were malformed -- see the frame-count asset check.
           - name: frame_bytes
             description: Total bytes across the decoded frames.
+          - name: oversized
+            description: >
+              JSON, or null. The values on this row over 1 MiB, each mapped to the lake
+              object (files/ai_platform/oversized/...) holding it whole and its real
+              size; those columns hold the first 65,536 characters. Null on every row
+              with nothing that large.
 
       - name: platform_applications
         description: >
@@ -1749,6 +1755,12 @@ sources:
             description: When the application last made a call.
           - name: parent_application_id
             description: The application this one was derived from, where it has one.
+          - name: oversized
+            description: >
+              JSON, or null. The values on this row over 1 MiB, each mapped to the lake
+              object (files/ai_platform/oversized/...) holding it whole and its real
+              size; those columns hold the first 65,536 characters. Null on every row
+              with nothing that large.
 
       - name: platform_api_keys
         description: >
@@ -1780,6 +1792,12 @@ sources:
             description: When the key was issued.
           - name: updated_at
             description: When the key's record last changed.
+          - name: oversized
+            description: >
+              JSON, or null. The values on this row over 1 MiB, each mapped to the lake
+              object (files/ai_platform/oversized/...) holding it whole and its real
+              size; those columns hold the first 65,536 characters. Null on every row
+              with nothing that large.
 
       - name: platform_runs
         description: >
@@ -1821,6 +1839,12 @@ sources:
             description: The report definition this run was generating, where it was a report run.
           - name: reasoning_tokens
             description: Tokens spent on hidden reasoning, where the model reports them.
+          - name: oversized
+            description: >
+              JSON, or null. The values on this row over 1 MiB, each mapped to the lake
+              object (files/ai_platform/oversized/...) holding it whole and its real
+              size; those columns hold the first 65,536 characters. Null on every row
+              with nothing that large.
 
       - name: platform_conversations
         description: >
@@ -1851,6 +1875,12 @@ sources:
             description: The reasoning effort configured for this conversation.
           - name: origin
             description: How the conversation was started -- chat, schedule, automation, and so on.
+          - name: oversized
+            description: >
+              JSON, or null. The values on this row over 1 MiB, each mapped to the lake
+              object (files/ai_platform/oversized/...) holding it whole and its real
+              size; those columns hold the first 65,536 characters. Null on every row
+              with nothing that large.
 
       - name: platform_agents
         description: Every agent configured on the platform, snapshotted whole every day.
@@ -1877,6 +1907,12 @@ sources:
             description: When the agent's configuration last changed.
           - name: template_id
             description: The template the agent was built from, where it was built from one.
+          - name: oversized
+            description: >
+              JSON, or null. The values on this row over 1 MiB, each mapped to the lake
+              object (files/ai_platform/oversized/...) holding it whole and its real
+              size; those columns hold the first 65,536 characters. Null on every row
+              with nothing that large.
 
       - name: platform_run_steps
         description: >
@@ -1923,6 +1959,12 @@ sources:
             description: Derived at landing -- JSON text of payload.result.
           - name: duration_ms
             description: Derived at landing -- payload.duration_ms as an integer.
+          - name: oversized
+            description: >
+              JSON, or null. The values on this row over 1 MiB, each mapped to the lake
+              object (files/ai_platform/oversized/...) holding it whole and its real
+              size; those columns hold the first 65,536 characters. Null on every row
+              with nothing that large.
 
       - name: platform_messages
         description: >
@@ -1947,6 +1989,12 @@ sources:
             description: JSON. Everything else recorded about the message.
           - name: created_at
             description: When the message was written.
+          - name: oversized
+            description: >
+              JSON, or null. The values on this row over 1 MiB, each mapped to the lake
+              object (files/ai_platform/oversized/...) holding it whole and its real
+              size; those columns hold the first 65,536 characters. Null on every row
+              with nothing that large.
 
       - name: platform_edge_blocks
         description: >
@@ -1978,6 +2026,12 @@ sources:
             description: When it was lifted; null while in force.
           - name: revoked_by_subject
             description: Who lifted it.
+          - name: oversized
+            description: >
+              JSON, or null. The values on this row over 1 MiB, each mapped to the lake
+              object (files/ai_platform/oversized/...) holding it whole and its real
+              size; those columns hold the first 65,536 characters. Null on every row
+              with nothing that large.
 
       - name: infra_control_edge_decisions
         description: >
@@ -2106,6 +2160,12 @@ sources:
             description: Derived at landing -- how many recipients, 0 if recipients is not an array.
           - name: attachment_count
             description: Derived at landing -- how many attachments, 0 if attachments is not an array.
+          - name: oversized
+            description: >
+              JSON, or null. The values on this row over 1 MiB, each mapped to the lake
+              object (files/ai_platform/oversized/...) holding it whole and its real
+              size; those columns hold the first 65,536 characters. Null on every row
+              with nothing that large.
 
       - name: platform_automation_runs
         description: >
@@ -2128,6 +2188,12 @@ sources:
             description: When the run ended, or null while still running.
           - name: created_at
             description: When the run record was created.
+          - name: oversized
+            description: >
+              JSON, or null. The values on this row over 1 MiB, each mapped to the lake
+              object (files/ai_platform/oversized/...) holding it whole and its real
+              size; those columns hold the first 65,536 characters. Null on every row
+              with nothing that large.
 
       - name: platform_automation_step_runs
         description: >
@@ -2162,6 +2228,12 @@ sources:
             description: The step's display label.
           - name: step_config
             description: JSON. The step's own configuration, as run.
+          - name: oversized
+            description: >
+              JSON, or null. The values on this row over 1 MiB, each mapped to the lake
+              object (files/ai_platform/oversized/...) holding it whole and its real
+              size; those columns hold the first 65,536 characters. Null on every row
+              with nothing that large.
 
       - name: platform_automations
         description: Every configured automation, snapshotted whole every day.
@@ -2196,6 +2268,12 @@ sources:
             description: When it was paused.
           - name: last_error
             description: The most recent error the automation raised.
+          - name: oversized
+            description: >
+              JSON, or null. The values on this row over 1 MiB, each mapped to the lake
+              object (files/ai_platform/oversized/...) holding it whole and its real
+              size; those columns hold the first 65,536 characters. Null on every row
+              with nothing that large.
 
       - name: platform_users
         description: >
@@ -2228,6 +2306,12 @@ sources:
             description: When the user's account was created.
           - name: updated_at
             description: When the user's record last changed.
+          - name: oversized
+            description: >
+              JSON, or null. The values on this row over 1 MiB, each mapped to the lake
+              object (files/ai_platform/oversized/...) holding it whole and its real
+              size; those columns hold the first 65,536 characters. Null on every row
+              with nothing that large.
       - name: finance_transactions
         description: >
           The banking tracker's transactions as a ledger: every version of every row, as

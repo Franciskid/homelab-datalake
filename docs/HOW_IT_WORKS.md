@@ -304,9 +304,20 @@ The job `analytics_hourly` runs steps 2 to 5, every hour at
 
 ### What an hourly run redoes
 
-A raw table is reloaded only if its objects in the lake changed. dbt builds only what
-is downstream of those tables. The serving copy is replaced only if a mart was rebuilt.
-Nearly all of the warehouse lands once a night, so this spares most of the hourly write.
+Only what changed, at every step. Until 4 Dec 2026 each hourly run rewrote the whole
+history at three of them, and took 20 to 27 minutes for an hour of data.
+
+| Step | What an hourly run touches |
+|---|---|
+| `warehouse_tables` | A raw table whose objects did not change is left alone. One that did has only its changed partitions (`host=x/dt=y`) deleted and read in again; the table must then hold as many rows as its objects' footers say, or the change is rolled back and the table reloaded whole. Window tables from the AI platform, which keep one copy of a row out of several partitions, always reload whole; they are small. |
+| `dbt_marts` | Only the models downstream of a changed raw table. `int_npm_requests` and `fct_http_request` (57M rows) are incremental by day and rebuild their last three days. |
+| `lake_curated`, `lake_marts` | Each dataset's `_partitions.json` holds a row count and a hash of every partition. Only a partition whose rows changed, or whose object is missing, is written. |
+| `warehouse_serving` | Replaced only if a mart was rebuilt. |
+
+Everything is rebuilt whole on the first run from 03:00 UTC each day and after any
+change to the code or to the managed-origin inventory; dbt then runs with
+`--full-refresh`. A row that lands more than three days late reaches the two
+incremental models at that rebuild.
 
 Everything is still rebuilt on the first run from 03:00 UTC each day and after any
 change to the code. To force it:
@@ -346,8 +357,9 @@ table as NULL, so a model naming it binds from the first run.
 
 ### How a publish replaces
 
-`lake_curated` and `lake_marts` write all the partitions first. Then they delete the
-objects that this run did not write. The prefix is never empty. A reader that reads
+`lake_curated` and `lake_marts` write the changed partitions first. Then they delete
+the objects of partitions that no longer exist, and last they write `_partitions.json`,
+so a run that dies halfway is redone by the next one. The prefix is never empty. A reader that reads
 during a rebuild gets the old data or the new data. The reader never gets nothing.
 
 ---
