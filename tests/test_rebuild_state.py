@@ -131,6 +131,30 @@ def test_a_build_that_changed_no_mart_keeps_the_generation(path):
     assert rebuild_state.marts_generation(path) != before
 
 
+def test_a_partial_build_publishes_what_built_and_retries_the_rest(path, tmp_path, monkeypatch):
+    """1-4 Dec 2026: two models out of memory every hour, the generation never moved,
+    and every dataset the lake serves stayed at the last clean build."""
+    _settled(path)
+    con = duckdb.connect(path)
+    rebuild_state.record_loaded(con, "a", "fp-a-2")
+    con.close()
+    before = rebuild_state.marts_generation(path)
+
+    rebuild_state.record_partial_build(path)
+
+    assert rebuild_state.marts_generation(path) != before, "the publish must see new marts"
+    assert rebuild_state.pending(path).sources == ("a",), "the failed models are retried"
+
+    target = tmp_path / "serving.duckdb"
+    target.write_bytes(b"old copy")
+    marker = tmp_path / "serving.duckdb.generation"
+    marker.write_text(before)
+    published = []
+    monkeypatch.setattr(serving, "publish", lambda *args: published.append(args) or object())
+    _, replaced = serving.publish_if_changed(path, str(target))
+    assert replaced and published, "the copy readers see is replaced"
+
+
 def test_a_warehouse_from_before_this_has_no_generation(path):
     duckdb.connect(path).close()
     assert rebuild_state.marts_generation(path) is None

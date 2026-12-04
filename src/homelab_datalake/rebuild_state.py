@@ -202,6 +202,29 @@ def record_built(path: str | None = None, *, marts_changed: bool) -> None:
         con.close()
 
 
+def record_partial_build(path: str | None = None) -> None:
+    """dbt failed part-way, after rebuilding other marts: those are new, publish them.
+
+    Nothing is marked built, so every pending source stays pending and the next run
+    retries the models that failed. Only the generation moves on, which is what tells
+    the publish there is something new to serve.
+
+    Without this, the publish waited for a clean build. From 1 to 4 Dec 2026 two models
+    (dim_title_scd2, fct_agent_tool_call) ran out of memory every hour, the generation
+    never moved, and every run said "no mart changed": cameras, web traffic, LLM spend
+    and Jellyfin all stayed frozen at the last clean build while dbt was rebuilding them
+    hourly. That is the 21 Nov freeze (see build_report) back by another route.
+    """
+    con = duck.connect(path or warehouse_path())
+    try:
+        ensure(con)
+        con.execute("BEGIN")
+        _set_meta(con, "marts_generation", uuid.uuid4().hex)
+        con.execute("COMMIT")
+    finally:
+        con.close()
+
+
 def marts_generation(path: str) -> str | None:
     """Changes whenever a mart was rebuilt. None if this warehouse has never recorded one.
 

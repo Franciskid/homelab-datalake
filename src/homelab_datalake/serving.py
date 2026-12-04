@@ -29,6 +29,7 @@ fct_http_request. See publish_if_changed for the hours when nothing did.
 
 from __future__ import annotations
 
+import datetime
 import logging
 import os
 from dataclasses import dataclass
@@ -252,6 +253,20 @@ def publish_if_changed(
         staged.write_text(generation)
         staged.replace(marker)
     return published, True
+
+
+def published_at(serving_path: str = SERVING_PATH) -> datetime.datetime | None:
+    """When the copy readers see was last replaced. None if there is none.
+
+    The file's own time, not warehouse_serving's last materialization: that step
+    materializes every hour, including the hours it decides nothing changed and keeps
+    the old copy. Measured by the step, the copy served from 1 to 4 Dec 2026 read as
+    published hourly while it held 30 Nov.
+    """
+    try:
+        return datetime.datetime.fromtimestamp(Path(serving_path).stat().st_mtime, datetime.UTC)
+    except OSError:
+        return None
 
 
 def _row_counts(path: Path) -> dict[str, int]:

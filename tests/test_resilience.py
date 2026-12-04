@@ -6,6 +6,7 @@ queue for five days; and the owner heard about none of it after the first push.
 """
 
 import datetime
+import os
 from datetime import UTC
 from types import SimpleNamespace
 
@@ -66,6 +67,23 @@ def test_a_stale_serving_copy_is_critical_and_dated():
     assert alert["fingerprint"] != alerting.stale_payload(
         day=DAY + datetime.timedelta(days=1), last_publish=last, detail="", now=NOW
     )["alerts"][0]["fingerprint"]
+
+
+def test_staleness_is_read_from_the_copy_readers_see(warehouse_file, tmp_path, monkeypatch):
+    """warehouse_serving materializes every hour, publishing or not. 1-4 Dec 2026 the
+    copy held 30 Nov while that step's hourly event said it was fresh."""
+    target = tmp_path / "serving.duckdb"
+    assert serving.published_at(str(target)) is None
+    serving.publish(warehouse_file, str(target))
+    first = serving.published_at(str(target))
+    assert first is not None
+
+    monkeypatch.setattr(serving.rebuild_state, "marts_generation", lambda _path: "gen-1")
+    serving.publish_if_changed(warehouse_file, str(target))
+    os.utime(target, (first.timestamp() - 3600, first.timestamp() - 3600))
+    kept = serving.publish_if_changed(warehouse_file, str(target))[1]
+    assert kept is False
+    assert serving.published_at(str(target)) < first, "a kept copy does not read as republished"
 
 
 def test_delivery_without_configuration_reports_and_does_not_raise(monkeypatch):

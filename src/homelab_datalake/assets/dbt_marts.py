@@ -154,9 +154,12 @@ def dbt_marts(context: AssetExecutionContext, dbt: DbtCliResource):
         context.log.info("full build")
         produced, invocation = yield from _build(context, dbt, ["build"])
         failures = yield from _settle(context, definition, produced, invocation)
-        # Left pending on a failure, so the next run tries the same build again.
+        # Left pending on a failure, so the next run tries the same build again. What
+        # did build is still published (record_partial_build).
         if not failures:
             rebuild_state.record_built(marts_changed=True)
+        elif produced:
+            rebuild_state.record_partial_build()
         return
 
     build = rebuild_state.plan_build(dbt_project.manifest_path, plan.sources)
@@ -189,6 +192,8 @@ def dbt_marts(context: AssetExecutionContext, dbt: DbtCliResource):
         built, invocation = yield from _build(context, dbt, args)
         failures = yield from _settle(context, definition, produced | built, invocation)
         if failures:
+            if built and build.marts_changed:
+                rebuild_state.record_partial_build()
             return
     else:
         context.log.info("no source dbt reads has changed; nothing to build")

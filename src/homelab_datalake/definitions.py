@@ -21,7 +21,6 @@ alerting stack to maintain is not.
 import datetime
 
 from dagster import (
-    AssetKey,
     AssetSelection,
     DagsterRunStatus,
     DefaultScheduleStatus,
@@ -43,7 +42,7 @@ from dagster import (
 )
 from dagster_dbt import DbtCliResource
 
-from homelab_datalake import alerting, build_report, orphans
+from homelab_datalake import alerting, build_report, orphans, serving
 from homelab_datalake.alerting import alert_payload
 from homelab_datalake.assets import (
     ai_platform,
@@ -797,10 +796,7 @@ def serving_freshness(context: SensorEvaluationContext):
 
     now = datetime.datetime.now(datetime.UTC)
     alerted: list[str] = json.loads(context.cursor) if context.cursor else []
-    event = context.instance.get_latest_materialization_event(AssetKey("warehouse_serving"))
-    last = (
-        datetime.datetime.fromtimestamp(event.timestamp, datetime.UTC) if event else None
-    )
+    last = serving.published_at()
     stale = last is None or now - last > datetime.timedelta(hours=alerting.STALE_AFTER_HOURS)
 
     if not stale:
