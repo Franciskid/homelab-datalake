@@ -121,3 +121,24 @@ def test_an_object_outside_any_partition_directory_asks_for_a_full_reload(tmp_pa
     assert load_changed_partitions(
         con, "access", _prefix_url(lake, "raw/access"), lake.parquet_objects("raw/access"), {"gone": ("", 1)}, _Log(),
     ) is None
+
+
+def test_an_hourly_timestamp_partition_is_replaced_not_duplicated(tmp_path):
+    """jellyfin_searches: `partition_hour=2026-12-04T19:00:00` in the path, a TIMESTAMP in
+    the table, `2026-12-04 19:00:00` as text. Compared as text, nothing was deleted."""
+    lake = LakeStorage(local_root=str(tmp_path / "lake"))
+    _write(lake, "partition_hour=2026-12-04T18:00:00", ["s1"])
+    _write(lake, "partition_hour=2026-12-04T19:00:00", ["s2"])
+    con = duckdb.connect()
+    con.execute("CREATE SCHEMA raw")
+    _full(con, lake)
+    assert con.execute("SELECT typeof(partition_hour) FROM raw.access LIMIT 1").fetchone()[0] == "TIMESTAMP"
+    before = _state(con, lake)
+    time.sleep(0.01)
+    _write(lake, "partition_hour=2026-12-04T19:00:00", ["s2", "s3"])
+    log = _Log()
+    after = load_changed_partitions(
+        con, "access", _prefix_url(lake, "raw/access"), lake.parquet_objects("raw/access"), before, log,
+    )
+    assert after is not None, log.lines
+    assert sorted(r[0] for r in con.execute("SELECT request FROM raw.access").fetchall()) == ["s1", "s2", "s3"]

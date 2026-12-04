@@ -318,10 +318,19 @@ def load_changed_partitions(
     after = {
         obj: (now[obj], counts[obj] if obj in counts else before[obj][1]) for obj in now
     }
+    # Compared as the column's own type: a TIMESTAMP partition is `2026-12-04T19:00:00`
+    # in its path and `2026-12-04 19:00:00` as text, so a text comparison matched
+    # nothing for jellyfin_searches (4 Dec 2026), and the row count caught it.
+    types = dict(con.execute(
+        "SELECT column_name, data_type FROM duckdb_columns() WHERE schema_name = 'raw' AND table_name = ?",
+        [name],
+    ).fetchall())
+    if any(column not in types for values in partitions.values() for column, _ in values):
+        return None
     con.execute("BEGIN")
     try:
         for values in partitions.values():
-            where = " AND ".join(f'"{column}"::VARCHAR = ?' for column, _ in values)
+            where = " AND ".join(f'"{column}" = CAST(? AS {types[column]})' for column, _ in values)
             con.execute(f"DELETE FROM raw.{name} WHERE {where}", [v for _, v in values])  # noqa: S608
         if added:
             con.execute(
