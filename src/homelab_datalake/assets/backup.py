@@ -105,6 +105,9 @@ class MirrorResult:
     # pipeline key has no DeleteObject on the backup bucket. Not an error: see
     # mirror(). Counted so the number is visible rather than inferred from silence.
     unexpired: int = 0
+    # Listed in raw/ and gone by the time it was copied: an ingest replaced or compacted
+    # it meanwhile. Nothing is left to copy; the next run sees what replaced it.
+    vanished: int = 0
 
     @property
     def total(self) -> int:
@@ -225,20 +228,35 @@ def _same(left: Object, right: Object) -> bool:
     return left.etag == right.etag
 
 
-def _copy(source: LakeStorage, target: LakeStorage, key: str) -> None:
+def _copy(source: LakeStorage, target: LakeStorage, key: str) -> bool:
+    """Copy one object. False if it left the source after it was listed.
+
+    Since 4 Dec 2026 the backup runs at :25, beside the hourly ingests, and the
+    Prometheus compaction deletes hourly objects it has merged into a day: the first run
+    failed on one listed a second before.
+    """
     if source.uses_s3:
         client = source._client()
         # Server-side: MinIO moves the bytes internally and this process never sees
         # them. A 43 MB lake is not the reason -- doing it any other way would make
         # the nightly job's duration a function of the lake's size and the link's.
-        client.copy_object(
-            Bucket=target.bucket, Key=key,
-            CopySource={"Bucket": source.bucket, "Key": key},
-        )
-        return
+        try:
+            client.copy_object(
+                Bucket=target.bucket, Key=key,
+                CopySource={"Bucket": source.bucket, "Key": key},
+            )
+        except client.exceptions.NoSuchKey:
+            return False
+        return True
+    origin = Path(source.local_root) / key
+    try:
+        data = origin.read_bytes()
+    except FileNotFoundError:
+        return False
     destination = Path(target.local_root) / key
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_bytes((Path(source.local_root) / key).read_bytes())
+    destination.write_bytes(data)
+    return True
 
 
 def _delete(storage: LakeStorage, key: str) -> None:
@@ -315,7 +333,9 @@ def mirror(
         if existing is not None and _same(obj, existing):
             result.skipped += 1
             continue
-        _copy(lake, target, key)
+        if not _copy(lake, target, key):
+            result.vanished += 1
+            continue
         result.copied += 1
         result.bytes_copied += obj.size
 
@@ -430,7 +450,8 @@ def apply_restore(lake: LakeStorage, plan: RestorePlan,
     """Copy the planned objects back into the lake. Returns how many."""
     target = target or backup_storage(lake)
     for obj in plan.restore:
-        _copy(target, lake, obj.key)
+        if not _copy(target, lake, obj.key):
+            raise FileNotFoundError(f"{obj.key} is listed in the backup and could not be read from it")
     return len(plan.restore)
 
 
@@ -481,9 +502,9 @@ def lake_backup(context: AssetExecutionContext, lake: LakeStorage) -> Output[dic
 
     context.log.info(
         "backup: %d copied (%.2f MB), %d already current, %d orphaned, %d expired, "
-        "%d could not be expired -> %s",
+        "%d could not be expired, %d gone before they could be copied -> %s",
         result.copied, result.bytes_copied / 1e6, result.skipped,
-        len(result.orphans), result.expired, result.unexpired, target.describe(),
+        len(result.orphans), result.expired, result.unexpired, result.vanished, target.describe(),
     )
     if result.orphans:
         # Loud, and not an error. It is the ordinary result of a rename and the first

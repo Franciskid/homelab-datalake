@@ -380,3 +380,22 @@ def test_a_whole_lost_bucket_comes_back(lake, vault):
     assert {k: o.size for k, o in backup.inventory(lake, "raw").items()} == {
         k: o.size for k, o in before.items()
     }
+
+
+def test_an_object_gone_between_listing_and_copy_is_skipped_not_fatal(lake, vault, monkeypatch):
+    """4 Dec 2026, 19:25: the first backup run beside the hourly ingests failed on a
+    Prometheus hour the compaction had just merged into its day and deleted."""
+    stays = _land(lake, "npm_access", "2026-08-01")
+    gone = _land(lake, "npm_access", "2026-08-02")
+    real = backup.inventory
+
+    def listed_then_deleted(storage, prefix):
+        found = real(storage, prefix)
+        if storage is lake:
+            (pathlib.Path(lake.local_root) / gone).unlink()
+        return found
+
+    monkeypatch.setattr(backup, "inventory", listed_then_deleted)
+    result = backup.mirror(lake, vault)
+    assert (result.copied, result.vanished) == (1, 1)
+    assert (pathlib.Path(vault.local_root) / stays).exists()
