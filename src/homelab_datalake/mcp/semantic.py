@@ -1183,6 +1183,10 @@ AGENT_RUNS = Dataset(
         Attribute("report_definition_id", "report_definition_id",
                   "The report definition this run was generating, where it was a report run."),
         Attribute("metadata", "metadata", "JSON. Everything else recorded about the run."),
+        Attribute("oversized", "oversized",
+                  "JSON, or null. The values on this row too large to keep whole here (over "
+                  "1 MiB): each maps to the lake object holding it byte for byte and its real "
+                  "size. Those columns hold the first 65,536 characters. Null on every other row."),
     ),
     default_fields=(
         "started_at", "agent_name", "conversation_title", "status", "cost_eur",
@@ -1234,6 +1238,10 @@ AGENT_TOOL_CALLS = Dataset(
         Attribute("step_title", "step_title", "The step's own short label."),
         Attribute("step_description", "step_description", "The step's own longer description."),
         Attribute("payload", "payload", "JSON. The step's raw detail, unparsed."),
+        Attribute("oversized", "oversized",
+                  "JSON, or null. The values on this row too large to keep whole here (over "
+                  "1 MiB): each maps to the lake object holding it byte for byte and its real "
+                  "size. Those columns hold the first 65,536 characters. Null on every other row."),
     ),
     default_fields=(
         "occurred_at", "tool_name", "server_alias", "call_status", "duration_ms",
@@ -1280,9 +1288,13 @@ CONVERSATIONS = Dataset(
         Attribute("author_user_id", "author_user_id",
                   "Who wrote the message, for a human-authored one. Null for the assistant's own messages."),
         Attribute("run_id", "run_id", "The run that produced this message, where one did."),
-        Attribute("content", "content", "The message's full text."),
+        Attribute("content", "content", "The message's text: whole up to 1 MiB, the first 65,536 characters past that (see oversized)."),
         Attribute("content_length", "content_length", "Character length of this one message."),
         Attribute("metadata", "metadata", "JSON. Everything else recorded about the message."),
+        Attribute("oversized", "oversized",
+                  "JSON, or null. The values on this row too large to keep whole here (over "
+                  "1 MiB): each maps to the lake object holding it byte for byte and its real "
+                  "size. Those columns hold the first 65,536 characters. Null on every other row."),
     ),
     default_fields=(
         "created_at", "conversation_title", "agent_name", "role", "content_length", "message_key",

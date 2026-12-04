@@ -318,6 +318,32 @@ docker exec -e DAGSTER_HOME=/dagster_home datalake-daemon dagster job execute -j
 The state lives in the `build_state` schema of the warehouse. See
 `src/homelab_datalake/rebuild_state.py`.
 
+### What one failure costs
+
+Only its own lineage. A model that errors is retried once, alone and on one thread,
+with whatever dbt skipped below it: a model that ran out of memory beside three others
+usually builds by itself. What still fails keeps its last good table, everything else
+is published, and `analytics_build_health` fails the run with the list. The publish
+follows what was built, not whether the build was clean (1-4 Dec 2026 it waited for a
+clean build and every dataset froze for four days).
+
+### Values of any size
+
+A value from the AI platform has no useful size bound (Postgres allows 255 MB), and
+DuckDB holds several times a row's large strings in memory to move it, and about eight
+times a JSON document to parse it. So two rules, both enforced by tests:
+
+* **No value over 1 MiB reaches the warehouse.** At landing it is written whole to
+  `files/ai_platform/oversized/<table>/dt=<day>/<id>/<column>`, the row keeps its first
+  65,536 characters, and the row's `oversized` column names the object and the real
+  size (`tests/test_oversized_values.py`). 21 values were that large on 4 Dec 2026.
+* **No model parses JSON.** Fields a model needs are read out of the decoded value as
+  the row lands (`parsing/derived.py`, `TableSpec.derived`) and models only carry the
+  value (`tests/test_no_json_parsing_in_dbt.py`).
+
+A column declared in the registry that no landed object has yet is added to the raw
+table as NULL, so a model naming it binds from the first run.
+
 ### How a publish replaces
 
 `lake_curated` and `lake_marts` write all the partitions first. Then they delete the
@@ -385,4 +411,6 @@ Run the tests:
 | A dbt model is not found | The image has old code. | Run `scripts/deploy.sh`. It compares checksums. |
 | `Conflicting lock is held` | A step opened DuckDB to write. | Only the build writes. Use `read_only_warehouse()`. |
 | `Catalog "datalake" does not exist` | DuckDB attached the file with the wrong name. | A view keeps the catalogue name. Attach with the file name. |
+| Every dataset stops at the same day, runs say `no mart changed, kept` | The publish is not moving on. | Look for `dbt: N failure(s)` in the run. Since 4 Dec 2026 what built is published anyway; if the serving file is still old, check `/warehouse/serving.duckdb`'s time, which the stale alert reads. |
+| `Out of Memory Error` in a model | Usually a neighbour's spike; the retry builds it alone. | If it fails alone too, look for a parse of a large value: `tests/test_no_json_parsing_in_dbt.py` should have caught it. |
 | A run failed and nobody knew | `PLATFORM_ALERT_URL` or `PLATFORM_ALERT_TOKEN` is empty, so the sensor logs and delivers nothing. | Set both in `.env`; the token is the platform's `ALERTMANAGER_WEBHOOK_TOKEN`. Failures then open an incident, deduplicated per job and partition. |

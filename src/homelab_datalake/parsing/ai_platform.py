@@ -62,6 +62,7 @@ import pyarrow as pa
 
 from homelab_datalake.parsing.ai_platform_registry import MODE_WINDOW, TableSpec
 from homelab_datalake.parsing.ai_platform_types import arrow_type_for
+from homelab_datalake.parsing.derived import derive
 from homelab_datalake.privacy import strip_query
 
 # Where the binary payloads and decoded frames are written. Not under raw/curated/
@@ -74,6 +75,53 @@ BINARY_PREFIXES: dict[str, str] = {
     "message_attachments": "files/ai_platform/message_attachments",
     "generated_files": "files/ai_platform/generated_files",
 }
+
+# --------------------------------------------------------------------------------
+# Oversized values: kept whole in the lake, bounded in the warehouse.
+#
+# A platform value has no useful size bound: Postgres takes a jsonb value up to 255 MB
+# and the platform keeps every tool result whole. On 4 Dec 2026 the largest were a
+# 65 MB messages.metadata, a 32.6 MB runs.metadata and a 32.5 MB run_steps.payload;
+# 21 values in all were over 1 MiB, and none other over 600 KB. DuckDB holds several
+# times a row's large strings in memory to move that row from one table to another: a
+# row carrying two 161 MB strings fails a 2 GB build with no parsing at all (measured),
+# and no memory limit is safe against a value of any size. So no value over
+# OVERSIZED_CHARS reaches the warehouse. It is written whole, byte for byte, to the lake
+# under OVERSIZED_PREFIX, and the row keeps its first PREVIEW_CHARS characters plus an
+# `oversized` note naming the object and the real size. Fields models need are derived
+# from the full value first (parsing.derived), so they are exact for these rows too.
+# --------------------------------------------------------------------------------
+
+OVERSIZED_PREFIX = "files/ai_platform/oversized"
+OVERSIZED_CHARS = 1 << 20  # 1 MiB of text
+PREVIEW_CHARS = 1 << 16  # 64 Ki characters kept in the warehouse
+
+
+def oversized_prefix_for_day(table: str, day: date) -> str:
+    return f"{OVERSIZED_PREFIX}/{table}/dt={day.isoformat()}"
+
+
+def _offload_oversized(table: str, day: date, pk_value: str, row: dict) -> None:
+    """Move every value over OVERSIZED_CHARS out of `row`, keeping a preview and a note.
+
+    The objects go in `row["_oversized"]` for the asset to write -- transient, like
+    `_binary_data`, never landed. `row["oversized"]` maps column -> {object_key, chars,
+    bytes}, or is None for the rows (nearly all) with nothing oversized.
+    """
+    note: dict[str, dict] = {}
+    objects: list[tuple[str, bytes]] = []
+    safe_pk = re.sub(r"[^A-Za-z0-9._-]", "_", pk_value) or "_"
+    for column, value in list(row.items()):
+        if column.startswith("_") or not isinstance(value, str) or len(value) <= OVERSIZED_CHARS:
+            continue
+        data = value.encode("utf-8")
+        key = f"{oversized_prefix_for_day(table, day)}/{safe_pk}/{column}"
+        objects.append((key, data))
+        note[column] = {"object_key": key, "chars": len(value), "bytes": len(data)}
+        row[column] = value[:PREVIEW_CHARS]
+    row["oversized"] = json.dumps(note, sort_keys=True) if note else None
+    if objects:
+        row["_oversized"] = objects
 
 
 def connection_settings() -> dict:
@@ -292,6 +340,11 @@ def extract_table_day(spec: TableSpec, day: date, rows: list[dict] | None = None
                 out.frame_decode_errors += skipped
             row[column] = _coerce(value, arrow_type_for(spec.name, column))
 
+        # From the decoded value, before it was dumped to text: a lookup, whatever the
+        # document's size. See parsing.derived for why the warehouse never does this.
+        for derived_column in spec.derived:
+            row[derived_column.name] = derive(derived_column, raw.get(derived_column.source))
+
         if spec.binary_column:
             pk_value = str(raw.get(_pk_column(spec)))
             if binary_bytes is not None:
@@ -309,6 +362,8 @@ def extract_table_day(spec: TableSpec, day: date, rows: list[dict] | None = None
             row["frame_bytes"] = sum(len(f.data) for f in frames)
             # Transient, same reason as `_binary_data`.
             row["_frames"] = frames
+
+        _offload_oversized(spec.name, day, str(raw.get(_pk_column(spec))), row)
 
         out.rows.append(row)
         out.count += 1

@@ -259,6 +259,19 @@ def plan_build(manifest_path: Path, sources: tuple[str, ...]) -> BuildPlan:
         for unique_id, props in manifest["sources"].items()
         if props["source_name"] == "raw" and props["name"] in sources
     ]
+    return _plan(manifest, _descendants(manifest, roots))
+
+
+def plan_retry(manifest_path: Path, nodes: tuple[str, ...]) -> BuildPlan:
+    """The nodes that errored, and everything downstream of them: what a retry builds.
+
+    Downstream because dbt skipped it when its upstream errored, so it was never built.
+    """
+    manifest = json.loads(Path(manifest_path).read_text())
+    return _plan(manifest, set(nodes) | _descendants(manifest, list(nodes)))
+
+
+def _descendants(manifest: dict, roots: list[str]) -> set[str]:
     downstream: set[str] = set()
     stack = list(roots)
     while stack:
@@ -266,6 +279,10 @@ def plan_build(manifest_path: Path, sources: tuple[str, ...]) -> BuildPlan:
             if child not in downstream:
                 downstream.add(child)
                 stack.append(child)
+    return downstream
+
+
+def _plan(manifest: dict, downstream: set[str]) -> BuildPlan:
     nodes = manifest["nodes"]
     buildable = {
         unique_id: props

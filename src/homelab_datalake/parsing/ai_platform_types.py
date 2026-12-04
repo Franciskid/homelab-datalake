@@ -189,6 +189,9 @@ def arrow_schema_for(spec: TableSpec) -> pa.Schema:
         # The bytes never land; an object key pointing at them does.
         fields.append(("object_key", pa.string()))
 
+    for derived_column in spec.derived:
+        fields.append((derived_column.name, getattr(pa, derived_column.arrow_type_name)()))
+
     if spec.decode_metadata_images:
         # usage_events only. Ordered list of the objects the frames in this row's
         # metadata were decoded to, plus the two figures a check can verify against
@@ -196,5 +199,9 @@ def arrow_schema_for(spec: TableSpec) -> pa.Schema:
         fields.append(("frame_keys", pa.list_(pa.string())))
         fields.append(("frame_count", pa.int64()))
         fields.append(("frame_bytes", pa.int64()))
+
+    # Every table: which of this row's values were too large for the warehouse, and the
+    # lake object holding each one whole. See parsing.ai_platform.OVERSIZED_CHARS.
+    fields.append(("oversized", pa.string()))
 
     return pa.schema(fields)

@@ -2232,6 +2232,11 @@ models:
         description: Whether this run was generating a scheduled report.
       - name: metadata
         description: JSON. Everything else recorded about the run.
+      - name: oversized
+        description: >
+          JSON, or null. The values on this row over 1 MiB, each mapped to the lake
+          object holding it whole and its real size; those columns hold the first
+          65,536 characters. Null on every row with nothing that large.
 
   - name: fct_agent_tool_call
     description: >
@@ -2283,6 +2288,11 @@ models:
         description: The step's own longer description.
       - name: payload
         description: JSON. The step's raw detail, unparsed -- for a question the extracted columns above do not answer.
+      - name: oversized
+        description: >
+          JSON, or null. The values on this row over 1 MiB, each mapped to the lake
+          object holding it whole and its real size; those columns hold the first
+          65,536 characters. Null on every row with nothing that large.
 
   - name: fct_conversation_message
     description: >
@@ -2325,6 +2335,11 @@ models:
         description: Character length of content. Cheap to group or filter by without reading the text itself.
       - name: metadata
         description: JSON. Everything else recorded about the message.
+      - name: oversized
+        description: >
+          JSON, or null. The values on this row over 1 MiB, each mapped to the lake
+          object holding it whole and its real size; those columns hold the first
+          65,536 characters. Null on every row with nothing that large.
 
   - name: fct_email_send
     description: Every email the platform has sent or attempted to send.

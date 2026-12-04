@@ -200,7 +200,14 @@ def _make_table_asset(spec: TableSpec):
             lake.delete_prefix(objects_prefix)
 
         frame_objects_written = 0
+        oversized_keys: set[str] = set()
         for row in result.rows:
+            # Before the Parquet row that points at them, like the frames. Rewritten on
+            # every re-run of the day, which write_bytes skips when nothing changed.
+            for key, data in row.pop("_oversized", ()):
+                lake.write_bytes(key, data, content_type="text/plain; charset=utf-8")
+                oversized_keys.add(key)
+
             binary_data = row.pop("_binary_data", None)
             if binary_data is not None:
                 lake.write_bytes(row["object_key"], binary_data)
@@ -222,6 +229,10 @@ def _make_table_asset(spec: TableSpec):
         for stale in lake.list_keys(f"{table_prefix}/"):
             if stale != table_key:
                 lake.delete_prefix(stale)
+        # After the Parquet write, so no landed row ever points at a missing object.
+        for stale in lake.list_keys(f"{parsing.oversized_prefix_for_day(spec.name, day)}/"):
+            if stale not in oversized_keys:
+                lake.delete_prefix(stale)
         landed_rows = lake.count_rows(table_key) or 0
 
         context.log.info(
@@ -235,6 +246,7 @@ def _make_table_asset(spec: TableSpec):
             "rows_extracted": result.count,
             "rows_landed": landed_rows,
             "bytes_written": written_bytes,
+            "oversized_values": len(oversized_keys),
             "destination": MetadataValue.path(f"{lake.describe()}/{table_prefix}/data.parquet"),
         }
         if spec.decode_metadata_images:

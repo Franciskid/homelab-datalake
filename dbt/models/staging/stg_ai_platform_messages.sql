@@ -16,6 +16,8 @@ select
     nullif(role, '')                            as role,
     content,
     metadata,
-    created_at
+    created_at,
+    -- Which values were over 1 MiB, kept whole in the lake and cut to a preview here.
+    oversized
 
 from source

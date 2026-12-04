@@ -152,6 +152,70 @@ def test_a_model_error_fails_without_holding_anything_back():
     assert failures and held == []
 
 
+_RETRY_MANIFEST = {
+    "nodes": {
+        "model.p.fct_agent_tool_call": {"name": "fct_agent_tool_call"},
+        "model.p.dim_title_scd2": {"name": "dim_title_scd2"},
+        "test.p.unique_key": {"name": "unique_key"},
+        "test.p.accepted": {"name": "accepted"},
+        "model.p.stg": {"name": "stg"},
+    },
+    "parent_map": {"test.p.unique_key": ["model.p.dim_title_scd2"], "test.p.accepted": ["model.p.stg"]},
+}
+
+
+def test_only_nodes_that_could_not_run_are_retried():
+    """A test that found bad rows finds them again; a model out of memory may not run out alone."""
+    first = _Invocation([
+        {"unique_id": "model.p.fct_agent_tool_call", "status": "error", "message": "Out of Memory"},
+        {"unique_id": "model.p.dim_title_scd2", "status": "error", "message": "Out of Memory"},
+        {"unique_id": "test.p.accepted", "status": "fail", "message": "Got 7 results"},
+        {"unique_id": "model.p.stg", "status": "success"},
+    ], _RETRY_MANIFEST)
+    assert dbt_marts._errored(first) == ("model.p.dim_title_scd2", "model.p.fct_agent_tool_call")
+
+
+def test_a_node_that_builds_on_its_retry_did_not_fail():
+    """1-4 Dec 2026: dim_title_scd2 failed every hour beside its neighbour, and builds in 0.3 s alone."""
+    first = _Invocation([
+        {"unique_id": "model.p.fct_agent_tool_call", "status": "error", "message": "Out of Memory"},
+        {"unique_id": "model.p.dim_title_scd2", "status": "error", "message": "Out of Memory"},
+        {"unique_id": "model.p.stg", "status": "success"},
+    ], _RETRY_MANIFEST)
+    retry = _Invocation([
+        {"unique_id": "model.p.fct_agent_tool_call", "status": "error", "message": "still too big"},
+        {"unique_id": "model.p.dim_title_scd2", "status": "success"},
+        {"unique_id": "test.p.unique_key", "status": "pass"},
+    ], _RETRY_MANIFEST, ok=False)
+    failures, held = dbt_marts._failures(first, retry)
+    assert [(f["name"], f["detail"]) for f in failures] == [("fct_agent_tool_call", "error: still too big")]
+    assert held == []
+    healed = _Invocation([{"unique_id": "model.p.fct_agent_tool_call", "status": "success"},
+                          {"unique_id": "model.p.dim_title_scd2", "status": "success"}], _RETRY_MANIFEST, ok=True)
+    assert dbt_marts._failures(first, healed) == ([], [])
+
+
+def test_a_retry_reports_only_what_the_first_attempt_did_not():
+    """Dagster takes each output and each check once per step."""
+    from dagster import AssetCheckResult, AssetKey, Output
+
+    class _Dbt:
+        def __init__(self, events):
+            self.events = events
+
+        def cli(self, args, context, raise_on_error):
+            events = self.events
+            return SimpleNamespace(stream=lambda: iter(events))
+
+    seen: set = set()
+    first = [Output(None, output_name="a"), AssetCheckResult(asset_key=AssetKey("a"), check_name="c", passed=True)]
+    second = [Output(None, output_name="a"), Output(None, output_name="b"),
+              AssetCheckResult(asset_key=AssetKey("a"), check_name="c", passed=True)]
+    got = list(dbt_marts._build(None, _Dbt(first), ["build"], seen))
+    got += list(dbt_marts._build(None, _Dbt(second), ["build"], seen))
+    assert [getattr(e, "output_name", None) or e.check_name for e in got] == ["a", "c", "b"]
+
+
 def test_dbt_tests_no_longer_block_the_step():
     """A blocking check is what took the publish, and every dataset, down."""
     for spec in dbt_marts.dbt_marts.check_specs:

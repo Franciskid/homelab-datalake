@@ -18,18 +18,11 @@ select
     template_version,
     nullif(subject, '')                         as subject,
     recipients,
-    -- json_array_length raises on a scalar or an object; recipients is documented as
-    -- an array but nothing upstream enforces that, so a malformed value reports zero
-    -- recipients rather than failing the whole model.
-    case when json_valid(recipients) and json_type(recipients) = 'ARRAY'
-         then json_array_length(recipients)
-         else 0
-    end                                          as recipient_count,
+    -- Counted as the row lands (parsing/derived.py): no model parses a platform JSON
+    -- column. Zero for anything that is not an array, as before.
+    coalesce(recipient_count, 0)                as recipient_count,
     attachments,
-    case when json_valid(attachments) and json_type(attachments) = 'ARRAY'
-         then json_array_length(attachments)
-         else 0
-    end                                          as attachment_count,
+    coalesce(attachment_count, 0)               as attachment_count,
     coalesce(nullif(status, ''), 'unknown')     as status,
     nullif(failure_reason, '')                  as failure_reason,
     created_at

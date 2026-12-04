@@ -1906,8 +1906,23 @@ sources:
               result, but the exact key names are read defensively (a missing key
               lands as null rather than failing the model) because they are the
               application's own internal shape and not a documented contract.
+              Never parsed in the warehouse; see the derived columns below.
           - name: occurred_at
             description: When the step happened.
+          - name: tool_name
+            description: Derived at landing -- payload.tool_name, else payload.tool.
+          - name: server_alias
+            description: Derived at landing -- payload.server_alias, else server, else mcp_server.
+          - name: call_status
+            description: Derived at landing -- payload.status.
+          - name: error_message
+            description: Derived at landing -- payload.error, as text.
+          - name: arguments_json
+            description: Derived at landing -- JSON text of payload.arguments.
+          - name: result_json
+            description: Derived at landing -- JSON text of payload.result.
+          - name: duration_ms
+            description: Derived at landing -- payload.duration_ms as an integer.
 
       - name: platform_messages
         description: >
@@ -2087,6 +2102,10 @@ sources:
             description: Why the send failed, when it did.
           - name: created_at
             description: When the send was attempted.
+          - name: recipient_count
+            description: Derived at landing -- how many recipients, 0 if recipients is not an array.
+          - name: attachment_count
+            description: Derived at landing -- how many attachments, 0 if attachments is not an array.
 
       - name: platform_automation_runs
         description: >

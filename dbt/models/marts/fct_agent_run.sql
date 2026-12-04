@@ -34,7 +34,8 @@ select
     r.report_definition_id,
     (r.report_definition_id is not null)        as is_report_run,
 
-    r.metadata
+    r.metadata,
+    r.oversized
 
 from {{ ref('stg_ai_platform_runs') }} r
 left join {{ ref('stg_ai_platform_conversations') }} c on r.conversation_id = c.conversation_id

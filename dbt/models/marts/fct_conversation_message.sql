@@ -19,8 +19,13 @@ select
     m.run_id,
     m.role,
     m.content,
-    length(m.content)                           as content_length,
-    m.metadata
+    -- The real length when the content was too large to keep whole here.
+    coalesce(
+        try_cast(json_extract_string(m.oversized, '$.content.chars') as bigint),
+        length(m.content)
+    )                                            as content_length,
+    m.metadata,
+    m.oversized
 
 from {{ ref('stg_ai_platform_messages') }} m
 left join {{ ref('stg_ai_platform_conversations') }} c on m.conversation_id = c.conversation_id

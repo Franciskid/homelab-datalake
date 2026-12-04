@@ -321,3 +321,16 @@ def test_a_warehouse_with_no_generation_always_publishes(tmp_path):
     target = str(tmp_path / "serving.duckdb")
     assert serving.publish_if_changed(path, target)[1]
     assert serving.publish_if_changed(path, target)[1]
+
+
+def test_a_retry_builds_what_errored_and_what_dbt_skipped_below_it(tmp_path):
+    """stg errored, so dbt skipped mart and check; stg2 built and is left alone."""
+    plan = rebuild_state.plan_retry(_manifest(tmp_path), ("model.p.stg",))
+    assert plan.exclude == ("stg2",)
+    assert plan.marts_changed
+
+
+def test_a_retry_of_one_errored_test_runs_only_that_test(tmp_path):
+    plan = rebuild_state.plan_retry(_manifest(tmp_path), ("test.p.check",))
+    assert plan.exclude == ("mart", "stg", "stg2")
+    assert not plan.marts_changed

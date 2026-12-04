@@ -261,6 +261,32 @@ def load_table(con, lake: LakeStorage, name: str, prefix: str, schema: pa.Schema
             "no objects under %s; creating raw.%s empty with its declared schema", pattern, name,
         )
         con.execute(empty_table_ddl(f"raw.{name}", schema))
+        return
+    add_declared_columns(con, f"raw.{name}", schema, log)
+
+
+def add_declared_columns(con, table: str, schema: pa.Schema, log) -> None:
+    """Add, as NULL, every declared column no landed partition holds yet.
+
+    union_by_name reads a column only if some object has it. A column added to a source
+    is in no object until that source lands again -- the next day for a window table,
+    the next Sunday's sweep for an old partition -- and a model naming it fails to
+    bind until then. Present in the table, it reads as unknown for the rows landed
+    before it existed, which is what it is.
+    """
+    schema_name, table_name = table.split(".")
+    present = {
+        column for (column,) in con.execute(
+            "SELECT column_name FROM duckdb_columns() WHERE schema_name = ? AND table_name = ?",
+            [schema_name, table_name],
+        ).fetchall()
+    }
+    for declared in schema:
+        if declared.name not in present:
+            log.info("%s: no landed object has %s yet; adding it as NULL", table, declared.name)
+            con.execute(
+                f'ALTER TABLE {table} ADD COLUMN "{declared.name}" {_duckdb_type(declared.type)}'
+            )
 
 
 def empty_table_ddl(table: str, schema: pa.Schema) -> str:

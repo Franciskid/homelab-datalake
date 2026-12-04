@@ -28,6 +28,8 @@ select
     nullif(failure_code, '')                    as failure_code,
     metadata,
     awaiting_input_deadline,
-    report_definition_id
+    report_definition_id,
+    -- Which values were over 1 MiB, kept whole in the lake and cut to a preview here.
+    oversized
 
 from source

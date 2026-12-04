@@ -1974,11 +1974,26 @@ models:
         description: A longer description of what the step did.
       - name: payload
         description: >
-          JSON. The step's detail, shaped differently per step_type. Read defensively
-          downstream: a missing key lands as null.
+          JSON text. The step's detail, shaped differently per step_type, carried whole
+          and never parsed in the warehouse: it can be hundreds of megabytes. The
+          payload_* columns are its fields, read out as the row landed.
       - name: occurred_at
         description: When the step happened.
         tests: [not_null]
+      - name: payload_tool_name
+        description: The payload's tool_name, else tool. Null where neither is present.
+      - name: payload_server_alias
+        description: The payload's server_alias, else server, else mcp_server.
+      - name: payload_status
+        description: The payload's status, where it carries one.
+      - name: payload_error
+        description: The payload's error, as text (JSON text if it is not a string).
+      - name: payload_arguments_json
+        description: JSON text of the payload's arguments; null when it has none.
+      - name: payload_result_json
+        description: JSON text of the payload's result; null when it has none.
+      - name: payload_duration_ms
+        description: The payload's duration_ms as an integer, where it is one.
 
   - name: stg_ai_platform_messages
     description: Every message, typed. The source for fct_conversation_message.

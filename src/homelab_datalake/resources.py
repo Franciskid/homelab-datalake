@@ -193,7 +193,11 @@ class LakeStorage(ConfigurableResource):
                     removed += len(keys)
         else:
             root = Path(self.local_root) / prefix
-            if root.exists():
+            if root.is_file():
+                # A whole key is a prefix of itself, as it is on S3.
+                root.unlink()
+                removed += 1
+            elif root.exists():
                 for path in sorted(root.rglob("*")):
                     if path.is_file():
                         path.unlink()

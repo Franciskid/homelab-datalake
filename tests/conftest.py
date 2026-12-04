@@ -491,7 +491,8 @@ SELECT
     (i % 17 = 0) AS is_awaiting_input,
     CASE WHEN i % 10 = 0 THEN 'report-def-1' END AS report_definition_id,
     (i % 10 = 0) AS is_report_run,
-    '{}' AS metadata
+    '{}' AS metadata,
+    NULL::VARCHAR AS oversized
 FROM (SELECT i::INTEGER AS i FROM range(0, 160) t(i));
 """
 
@@ -515,7 +516,8 @@ SELECT
     CASE WHEN i % 15 <> 0 THEN 200 + (i % 500) END AS duration_ms,
     'Step ' || i AS step_title,
     'Tool call step ' || i AS step_description,
-    '{"tool_name": "x"}' AS payload
+    '{"tool_name": "x"}' AS payload,
+    NULL::VARCHAR AS oversized
 FROM (SELECT i::INTEGER AS i FROM range(0, 220) t(i));
 """
 
@@ -536,7 +538,8 @@ SELECT
     CASE WHEN i % 2 = 0 THEN 'user' ELSE 'assistant' END AS role,
     'message content ' || i AS content,
     length('message content ' || i) AS content_length,
-    '{}' AS metadata
+    '{}' AS metadata,
+    NULL::VARCHAR AS oversized
 FROM (SELECT i::INTEGER AS i FROM range(0, 300) t(i));
 """
 

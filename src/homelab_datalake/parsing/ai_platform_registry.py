@@ -134,6 +134,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from homelab_datalake.parsing.derived import DerivedColumn
+
 MODE_SNAPSHOT = "snapshot"
 MODE_WINDOW = "window"
 
@@ -195,6 +197,10 @@ class TableSpec:
     # Set only for `usage_events`: the metadata column undergoes the frame-decoding
     # treatment in `homelab_datalake.parsing.ai_platform` rather than landing as-is.
     decode_metadata_images: bool = False
+    # Fields picked out of a JSON column as the row lands, so no dbt model ever has to
+    # parse that column (see `homelab_datalake.parsing.derived`). Landed after every
+    # selected column, in this order.
+    derived: tuple[DerivedColumn, ...] = ()
 
     def __post_init__(self) -> None:
         if self.mode == MODE_WINDOW and not self.change_column:
@@ -206,6 +212,11 @@ class TableSpec:
         for name in self.redact_query_columns:
             if name not in self.columns:
                 raise ValueError(f"{self.name}: redact_query_columns must be in columns")
+        for column in self.derived:
+            if column.source not in self.columns:
+                raise ValueError(f"{self.name}: derived {column.name} reads a column not selected")
+            if column.name in self.columns:
+                raise ValueError(f"{self.name}: derived {column.name} shadows a selected column")
 
     @property
     def table_name(self) -> str:
@@ -508,7 +519,10 @@ _WINDOW_TABLES: tuple[TableSpec, ...] = (
         "template_version", "subject", "recipients", "attachments", "status",
         "failure_reason", "created_at",
     ), "Every email the platform has sent or attempted to send, with its recipients "
-       "and outcome."),
+       "and outcome.", derived=(
+        DerivedColumn("recipient_count", "recipients", "array_length"),
+        DerivedColumn("attachment_count", "attachments", "array_length"),
+    )),
 
     _w("generated_files", "id", "created_at", (
         "id", "conversation_id", "run_id", "filename", "mime_type", "byte_size",
@@ -574,7 +588,17 @@ _WINDOW_TABLES: tuple[TableSpec, ...] = (
     ), "Every step of every run: tool calls, reasoning steps, approvals asked for. "
        "The source for fct_agent_tool_call. High volume -- 1,526 tool calls in the "
        "trailing week alone when this was measured -- and never passes through the "
-       "LLM gateway, so litellm_spend does not see it."),
+       "LLM gateway, so litellm_spend does not see it.", derived=(
+        # What fct_agent_tool_call reads. `payload` still lands whole: a tool result
+        # can be hundreds of megabytes, which DuckDB cannot parse within its cap.
+        DerivedColumn("tool_name", "payload", "text", ("tool_name", "tool")),
+        DerivedColumn("server_alias", "payload", "text", ("server_alias", "server", "mcp_server")),
+        DerivedColumn("call_status", "payload", "text", ("status",)),
+        DerivedColumn("error_message", "payload", "text", ("error",)),
+        DerivedColumn("arguments_json", "payload", "json", ("arguments",)),
+        DerivedColumn("result_json", "payload", "json", ("result",)),
+        DerivedColumn("duration_ms", "payload", "integer", ("duration_ms",)),
+    )),
 
     _w("runs", "id", "started_at", (
         "id", "conversation_id", "initiated_by_user_id", "status",
