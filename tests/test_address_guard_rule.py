@@ -52,7 +52,7 @@ def render_guard(table: str) -> str:
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", category=DeprecationWarning, module="jinja2.*")
         template = jinja2.Template(GUARD_SQL.read_text())
-    return template.render(ref=lambda _name: table)
+    return template.render(ref=lambda _name: table, recent_http_requests=lambda: table)
 
 
 @pytest.fixture

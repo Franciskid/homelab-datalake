@@ -222,3 +222,78 @@ def test_a_plain_connect_would_have_served_stale_data(warehouse_file, tmp_path):
 
     assert stale == before, "expected the instance cache to hand back the old database"
     assert current < before, "ATTACH must read the file that is on disk now"
+
+
+# --- a publish replaces only what changed ----------------------------------------
+#
+# Until 4 Dec 2026 every publish copied all 60M rows into a new file (78 s an hour) to
+# take in a few days of a few marts. It now starts from a byte copy of the file being
+# served and replaces only the partitions whose rows changed.
+
+
+def _contents(path):
+    con = duckdb.connect(str(path), read_only=True)
+    try:
+        return {
+            table: con.execute(
+                f"SELECT count(*), sum(hash(t)::HUGEINT), list(column_name) FROM marts.{table} t, "  # noqa: S608
+                f"(SELECT list(column_name ORDER BY column_index) AS column_name FROM duckdb_columns() "
+                f"WHERE schema_name = 'marts' AND table_name = '{table}') c GROUP BY ALL"
+            ).fetchone()
+            for (table,) in con.execute(
+                "SELECT table_name FROM duckdb_tables() WHERE schema_name = 'marts'").fetchall()
+        }
+    finally:
+        con.close()
+
+
+def test_an_in_place_publish_equals_a_fresh_one(warehouse_file, tmp_path):
+    target = tmp_path / "serving.duckdb"
+    first = serving.publish(warehouse_file, str(target))
+    assert not first.incremental
+
+    con = duckdb.connect(warehouse_file)
+    con.execute("UPDATE marts.fct_llm_call SET model = 'changed' WHERE partition_date = DATE '2026-08-03'")
+    con.execute("DELETE FROM marts.fct_llm_call WHERE partition_date = DATE '2026-08-04'")
+    con.execute("INSERT INTO marts.fct_llm_call SELECT * REPLACE (DATE '2026-09-30' AS partition_date) "
+                "FROM marts.fct_llm_call LIMIT 2")
+    con.execute("ALTER TABLE marts.fct_edge_decision ADD COLUMN note VARCHAR DEFAULT 'x'")
+    con.close()
+
+    second = serving.publish(warehouse_file, str(target))
+    assert second.incremental
+    assert 0 < second.partitions_replaced < first.partitions_replaced
+
+    fresh = tmp_path / "fresh.duckdb"
+    serving.publish(warehouse_file, str(fresh))
+    assert _contents(target) == _contents(fresh)
+
+
+def test_nothing_changed_replaces_nothing(warehouse_file, tmp_path):
+    target = tmp_path / "serving.duckdb"
+    serving.publish(warehouse_file, str(target))
+    again = serving.publish(warehouse_file, str(target))
+    assert again.incremental and again.partitions_replaced == 0
+
+
+def test_a_mart_dbt_no_longer_builds_leaves_the_copy(warehouse_file, tmp_path):
+    target = tmp_path / "serving.duckdb"
+    con = duckdb.connect(warehouse_file)
+    con.execute("CREATE TABLE marts.agg_retired AS SELECT DATE '2026-08-01' AS partition_date, 1 AS n")
+    con.close()
+    serving.publish(warehouse_file, str(target))
+    assert "agg_retired" in _contents(target)
+    con = duckdb.connect(warehouse_file)
+    con.execute("DROP TABLE marts.agg_retired")
+    con.close()
+    assert serving.publish(warehouse_file, str(target)).incremental
+    assert "agg_retired" not in _contents(target)
+
+
+def test_a_copy_not_described_by_its_state_file_is_published_whole(warehouse_file, tmp_path):
+    """Replaced by hand, restored from a backup: the state no longer describes the file."""
+    target = tmp_path / "serving.duckdb"
+    serving.publish(warehouse_file, str(target))
+    with target.open("ab") as handle:
+        handle.write(b"\0")
+    assert not serving.publish(warehouse_file, str(target)).incremental

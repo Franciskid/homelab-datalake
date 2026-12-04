@@ -111,6 +111,9 @@ run_coordinator:
         value: analytics
         limit: 1
       - key: datalake/queue
+        value: backup
+        limit: 1
+      - key: datalake/queue
         value: ai_platform
         limit: 1
       - key: datalake/queue

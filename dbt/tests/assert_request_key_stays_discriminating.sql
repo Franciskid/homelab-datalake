@@ -56,7 +56,7 @@
 with offending as (
 
     select request_key
-    from {{ ref('fct_http_request') }}
+    from {{ recent_http_requests() }} as requests
     group by 1
     having count(distinct hash(
         {%- for column in columns %}
@@ -77,6 +77,6 @@ select
              then '{{ column }}' end{{ "," if not loop.last }}
         {%- endfor %}
     ], c -> c is not null)                      as differing_columns
-from {{ ref('fct_http_request') }}
+from {{ recent_http_requests() }} as requests
 where request_key in (select request_key from offending)
 group by 1

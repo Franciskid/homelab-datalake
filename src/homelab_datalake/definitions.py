@@ -640,7 +640,11 @@ def mcp_api_daily_schedule(context: ScheduleEvaluationContext):
 # copy is newer than the marts.
 analytics_job = define_asset_job(
     name="analytics_hourly",
-    selection=AssetSelection.groups("warehouse") | AssetSelection.assets(dbt_marts.dbt_marts),
+    # Not the backup: nothing here reads it, and with one step at a time it held the
+    # whole run for about a minute every hour, listing 106k objects in two buckets.
+    # It runs on its own, at :25 (lake_backup_hourly).
+    selection=(AssetSelection.groups("warehouse") - AssetSelection.assets(backup.lake_backup))
+    | AssetSelection.assets(dbt_marts.dbt_marts),
     # One at a time: an overrun used to meet the next hour's run on DuckDB's write lock,
     # and both failed. The next one now waits its turn. See run_queue in dagster.yaml.
     # max_runtime: 291 successful runs took at most 1,190 s. On 16 Nov 2026 a run whose
@@ -678,6 +682,28 @@ analytics_job = define_asset_job(
 )
 def analytics_hourly_schedule(context: ScheduleEvaluationContext):
     yield RunRequest(run_key=f"analytics-{context.scheduled_execution_time:%Y-%m-%dT%H}")
+
+
+lake_backup_job = define_asset_job(
+    name="lake_backup_hourly",
+    selection=AssetSelection.assets(backup.lake_backup),
+    executor_def=in_process_executor,
+    tags={"datalake/queue": "backup", "dagster/max_runtime": "3600"},
+    description="Mirror raw/ into the backup bucket. Server-side copies of what is new.",
+)
+
+
+@schedule(
+    job=lake_backup_job,
+    cron_schedule="25 * * * *",
+    default_status=DefaultScheduleStatus.RUNNING,
+    description=(
+        "Hourly at :25, away from analytics_hourly at :55. Until 4 Dec 2026 it was the "
+        "first step of that job, which waited on it."
+    ),
+)
+def lake_backup_schedule(context: ScheduleEvaluationContext):
+    yield RunRequest(run_key=f"lake-backup-{context.scheduled_execution_time:%Y-%m-%dT%H}")
 
 
 @run_failure_sensor(
@@ -841,7 +867,7 @@ defs = Definitions(
           jellyfin_playback_history_job, jellyfin_playback_recent_job, jellyfin_activity_job,
           jellyfin_activity_history_job, jellyfin_users_job, jellyfin_searches_job,
           jellyfin_searches_recent_job,
-          camera_daily_job, camera_zones_job, analytics_job],
+          camera_daily_job, camera_zones_job, analytics_job, lake_backup_job],
     schedules=[npm_today_hourly_schedule, infra_control_hourly_schedule, npm_daily_schedule, mcp_api_daily_schedule, litellm_daily_schedule,
                ai_platform_snapshot_schedule, ai_platform_window_schedule,
                ai_platform_sweep_schedule,
@@ -850,7 +876,8 @@ defs = Definitions(
                jellyfin_playback_recent_schedule,
                jellyfin_activity_schedule, jellyfin_users_schedule,
                jellyfin_searches_hourly_schedule, jellyfin_searches_recent_schedule, camera_daily_schedule,
-               camera_late_arrival_schedule, camera_zones_schedule, analytics_hourly_schedule],
+               camera_late_arrival_schedule, camera_zones_schedule, analytics_hourly_schedule,
+               lake_backup_schedule],
     sensors=[notify_on_failure, resolve_on_recovery, serving_freshness, fail_orphaned_runs],
     resources={
         "lake": LakeStorage.from_env(),

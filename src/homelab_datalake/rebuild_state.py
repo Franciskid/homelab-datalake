@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import duckdb
+import pyarrow as pa
 
 from homelab_datalake import duck
 from homelab_datalake.service_origins import inventory_fingerprint_input
@@ -183,10 +184,19 @@ def loaded_objects(con: duckdb.DuckDBPyConnection, name: str) -> dict[str, tuple
 def record_objects(con: duckdb.DuckDBPyConnection, name: str, objects: dict[str, tuple[str, int]]) -> None:
     con.execute(f"DELETE FROM {SCHEMA}.objects WHERE name = ?", [name])  # noqa: S608
     if objects:
-        con.executemany(
-            f"INSERT INTO {SCHEMA}.objects VALUES (?, ?, ?, ?)",  # noqa: S608
-            [[name, obj, identity, count] for obj, (identity, count) in objects.items()],
-        )
+        # One statement over an Arrow table: executemany inserts row by row, and took
+        # 18 s an hour for jellyfin_playback's 3,678 objects alone.
+        rows = pa.table({
+            "name": [name] * len(objects),
+            "object": list(objects),
+            "identity": [identity for identity, _ in objects.values()],
+            "row_count": pa.array([count for _, count in objects.values()], pa.int64()),
+        })
+        con.register("_objects_batch", rows)
+        try:
+            con.execute(f"INSERT INTO {SCHEMA}.objects SELECT * FROM _objects_batch")  # noqa: S608
+        finally:
+            con.unregister("_objects_batch")
 
 
 def forget_objects(con: duckdb.DuckDBPyConnection, name: str) -> None:

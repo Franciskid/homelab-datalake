@@ -571,9 +571,10 @@ def warehouse_serving(context: AssetExecutionContext) -> Output[dict]:
         context.log.warning("serving these from the previous copy, their own tests failed: %s", held)
     published, replaced = serving.publish_if_changed(DUCKDB_PATH, keep_previous=frozenset(held))
     context.log.info(
-        "%s %d tables, %d rows, %.1f MB at %s",
+        "%s %d tables, %d rows, %.1f MB at %s%s",
         "published" if replaced else "no mart changed, kept",
         len(published.tables), published.rows, published.bytes_written / 1e6, published.path,
+        f" ({published.partitions_replaced} partitions replaced in place)" if published.incremental else "",
     )
 
     # Read the copy that was just published, not the build database: the question is

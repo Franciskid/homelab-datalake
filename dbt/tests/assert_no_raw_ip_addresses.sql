@@ -80,6 +80,7 @@
 -- "X-Real-IP:203.0.113.200" is exactly the shape to catch, and its input is not
 -- machine-generated client text full of legitimate versions.
 
+-- depends_on: {{ ref('fct_http_request') }}
 {% set quad = '(\d{1,3}\.){3}\d{1,3}' %}
 
 -- 1. The user agent is nothing but an address.
@@ -87,7 +88,7 @@ select
     'user_agent is an address' as column_name,
     user_agent as offending_value,
     count(*) as occurrences
-from {{ ref('fct_http_request') }}
+from {{ recent_http_requests() }} as requests
 where regexp_matches(user_agent, '^\s*{{ quad }}\s*$')
 group by 1, 2
 
@@ -98,7 +99,7 @@ union all
 --    ("X-Real-IP: 203.0.113.4"); a version introducer has neither.
 select
     'header value in user_agent', user_agent, count(*)
-from {{ ref('fct_http_request') }}
+from {{ recent_http_requests() }} as requests
 where regexp_matches(user_agent, '[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9-]*\s*[:=]\s*{{ quad }}')
    or regexp_matches(user_agent, '[:=]\s+{{ quad }}')
 group by 1, 2
@@ -111,7 +112,7 @@ union all
 --    trimming the last octet leaves the prefix to look for.
 select
     'client network leaked into user_agent', user_agent, count(*)
-from {{ ref('fct_http_request') }}
+from {{ recent_http_requests() }} as requests
 where client_network is not null
   and client_network like '%.%/24'
   and user_agent is not null
@@ -123,7 +124,7 @@ union all
 -- A hash that is not 128 bits of hex did not come from the privacy boundary.
 select
     'client_hash', client_hash, count(*)
-from {{ ref('fct_http_request') }}
+from {{ recent_http_requests() }} as requests
 where client_hash is not null
   and not regexp_matches(client_hash, '^[0-9a-f]{32}$')
 group by 1, 2

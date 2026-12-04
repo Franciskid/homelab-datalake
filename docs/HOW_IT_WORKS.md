@@ -312,7 +312,9 @@ history at three of them, and took 20 to 27 minutes for an hour of data.
 | `warehouse_tables` | A raw table whose objects did not change is left alone. One that did has only its changed partitions (`host=x/dt=y`) deleted and read in again; the table must then hold as many rows as its objects' footers say, or the change is rolled back and the table reloaded whole. Window tables from the AI platform, which keep one copy of a row out of several partitions, always reload whole; they are small. |
 | `dbt_marts` | Only the models downstream of a changed raw table. `int_npm_requests` and `fct_http_request` (57M rows) are incremental by day and rebuild their last three days. |
 | `lake_curated`, `lake_marts` | Each dataset's `_partitions.json` holds a row count and a hash of every partition. Only a partition whose rows changed, or whose object is missing, is written. |
-| `warehouse_serving` | Replaced only if a mart was rebuilt. |
+| `warehouse_serving` | Replaced only if a mart was rebuilt, and then built from a byte copy of the file being served with only the changed partitions replaced (`serving.duckdb.partitions.json` describes what it holds). It is written whole once a day, or when that description is missing. |
+| dbt privacy tests on `fct_http_request` | Read only its last three days, the days an hourly run can change; the full build reads them all. |
+| `lake_backup` | Not in this job. `lake_backup_hourly` runs it at :25. |
 
 Everything is rebuilt whole on the first run from 03:00 UTC each day and after any
 change to the code or to the managed-origin inventory; dbt then runs with

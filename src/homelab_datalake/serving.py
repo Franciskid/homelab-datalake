@@ -23,15 +23,19 @@ choosing a copy over a lock dance:
 * **The copy is a consistent snapshot**, taken through the engine rather than by
   copying bytes underneath a writer.
 
-It costs a full copy each time a mart changes: 2.6 GB as of Nov 2026, most of it
-fct_http_request. See publish_if_changed for the hours when nothing did.
+Since 4 Dec 2026 a publish starts from a byte copy of the file being served and
+replaces only the partitions of the marts whose rows changed; a whole copy is made
+once a day and whenever the copy's description is missing. See publish_if_changed for
+the hours when nothing changed at all.
 """
 
 from __future__ import annotations
 
 import datetime
+import json
 import logging
 import os
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -65,6 +69,8 @@ class Published:
     rows: int
     bytes_written: int
     path: str
+    partitions_replaced: int = 0
+    incremental: bool = False
 
 
 def mart_tables(con: duckdb.DuckDBPyConnection, database: str | None = None) -> list[tuple[str, str]]:
@@ -93,6 +99,87 @@ def mart_tables(con: duckdb.DuckDBPyConnection, database: str | None = None) -> 
     ]
 
 
+# The column a mart's rows are replaced by, when it has one. Most marts do.
+PARTITION_COLUMN = "partition_date"
+
+
+def _state_path(target: Path) -> Path:
+    return Path(f"{target}.partitions.json")
+
+
+def _table_state(con, origin: str) -> dict:
+    """A mart's column list, and a row count and row hash for each of its partitions.
+
+    Rows whose partition is NULL are a partition of their own, so the counts always add
+    up to the table. Measured on 4 Dec 2026, the 57M rows of fct_http_request hash in
+    about 10 s; copying them took most of the publish's 78 s.
+    """
+    columns = [[name, str(kind)] for name, kind, *_ in con.execute(f"DESCRIBE {origin}").fetchall()]
+    names = {name for name, _ in columns}
+    if PARTITION_COLUMN in names:
+        rows = con.execute(
+            f'SELECT "{PARTITION_COLUMN}", count(*), sum(hash(t)::HUGEINT) FROM {origin} t GROUP BY 1'  # noqa: S608
+        ).fetchall()
+        partitions = {("null" if v is None else v.isoformat()): [n, str(h)] for v, n, h in rows}
+    else:
+        n, h = con.execute(f"SELECT count(*), sum(hash(t)::HUGEINT) FROM {origin} t").fetchone()  # noqa: S608
+        partitions = {"": [n, str(h)]}
+    return {"columns": columns, "partitioned": PARTITION_COLUMN in names, "partitions": partitions}
+
+
+def _load_state(target: Path) -> dict | None:
+    """What the copy being served holds, if it can be trusted to describe it."""
+    path = _state_path(target)
+    try:
+        state = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    try:
+        if state.get("size") != target.stat().st_size or state.get("mtime_ns") != target.stat().st_mtime_ns:
+            return None  # the copy was replaced by something that did not write this
+    except OSError:
+        return None
+    if state.get("day") != datetime.datetime.now(datetime.UTC).date().isoformat():
+        # Once a day the copy is written fresh: rows deleted in place leave free blocks
+        # in the file, and a daily rewrite keeps it from growing.
+        return None
+    return state
+
+
+def _replace_changed(con, destination: str, origin: str, before: dict, after: dict) -> int:
+    """Bring one mart in the staged copy from `before` to `after`. Returns partitions replaced.
+
+    Replaces only the partitions whose hash changed. Anything else -- a changed column
+    list, an unpartitioned mart that changed -- is the whole table. The table must then
+    hold the rows `after` counts, or it is copied whole.
+    """
+    changed = sorted(
+        {v for v, fp in after["partitions"].items() if before["partitions"].get(v) != fp}
+        | (before["partitions"].keys() - after["partitions"].keys())
+    )
+    if not changed and before["columns"] == after["columns"]:
+        return 0
+    # The row hash does not see column names: a renamed column hashes the same.
+    if before["columns"] != after["columns"] or not after["partitioned"]:
+        con.execute(f"DROP TABLE IF EXISTS {destination}")
+        con.execute(f"CREATE TABLE {destination} AS SELECT * FROM {origin}")  # noqa: S608
+        return len(after["partitions"])
+    kind = dict(after["columns"])[PARTITION_COLUMN]
+    column = f'"{PARTITION_COLUMN}"'
+    for value in changed:
+        match = f"{column} IS NULL" if value == "null" else f"{column} = CAST(? AS {kind})"
+        parameters = [] if value == "null" else [value]
+        con.execute(f"DELETE FROM {destination} WHERE {match}", parameters)  # noqa: S608
+        if value in after["partitions"]:
+            con.execute(f"INSERT INTO {destination} SELECT * FROM {origin} WHERE {match}", parameters)  # noqa: S608
+    expected = sum(n for n, _ in after["partitions"].values())
+    if con.execute(f"SELECT count(*) FROM {destination}").fetchone()[0] != expected:  # noqa: S608
+        logger.warning("%s: rows did not add up after a partial publish; copying it whole", destination)
+        con.execute(f"DROP TABLE {destination}")
+        con.execute(f"CREATE TABLE {destination} AS SELECT * FROM {origin}")  # noqa: S608
+    return len(changed)
+
+
 def publish(
     source_path: str,
     serving_path: str = SERVING_PATH,
@@ -115,6 +202,13 @@ def publish(
     staged = target.with_suffix(target.suffix + ".building")
     for leftover in (staged, Path(str(staged) + ".wal")):
         leftover.unlink(missing_ok=True)
+    # Start from the copy being served, byte for byte (4 s for 4.3 GB), and replace in it
+    # only what changed, when its description can be trusted; otherwise from nothing.
+    before = _load_state(target) if previous and not Path(f"{target}.wal").exists() else None
+    if before is not None:
+        shutil.copyfile(target, staged)
+    states: dict[str, dict] = {}
+    replaced = 0
 
     # The warehouse is attached READ_ONLY onto an in-memory root rather than opened
     # directly, and that is not a stylistic choice. Opening it read-write takes
@@ -153,19 +247,37 @@ def publish(
         for schema, table in tables:
             # Both identifiers come from DuckDB's own catalogue, not from input, and
             # are quoted anyway so an unusual model name cannot change the statement.
+            destination = f'publishing."{MART_SCHEMA_SUFFIX}"."{table}"'
             if table in held:
                 if table not in previous:
+                    if before is not None:
+                        con.execute(f"DROP TABLE IF EXISTS {destination}")
+                    continue
+                if before is not None and table in before["tables"]:
+                    # Already in the staged copy as it was served.
+                    states[table] = before["tables"][table]
+                    counts[table] = previous[table]
                     continue
                 origin = f'previous_copy."{MART_SCHEMA_SUFFIX}"."{table}"'
             else:
                 origin = f'"{alias}"."{schema}"."{table}"'
-            con.execute(
-                f'CREATE TABLE publishing."{MART_SCHEMA_SUFFIX}"."{table}" AS '  # noqa: S608
-                f"SELECT * FROM {origin}"
-            )
-            counts[table] = con.execute(
-                f'SELECT count(*) FROM publishing."{MART_SCHEMA_SUFFIX}"."{table}"'  # noqa: S608
-            ).fetchone()[0]
+            states[table] = _table_state(con, origin)
+            if before is not None and table in before["tables"] and table in previous:
+                replaced += _replace_changed(con, destination, origin, before["tables"][table], states[table])
+            else:
+                con.execute(f"DROP TABLE IF EXISTS {destination}")
+                con.execute(f"CREATE TABLE {destination} AS SELECT * FROM {origin}")  # noqa: S608
+                replaced += len(states[table]["partitions"])
+            counts[table] = con.execute(f"SELECT count(*) FROM {destination}").fetchone()[0]  # noqa: S608
+        if before is not None:
+            # A mart dbt no longer builds leaves the copy with it.
+            for (gone,) in con.execute(
+                "SELECT table_name FROM duckdb_tables() WHERE database_name = 'publishing' AND schema_name = ?",
+                [MART_SCHEMA_SUFFIX],
+            ).fetchall():
+                if gone not in counts:
+                    con.execute(f'DROP TABLE publishing."{MART_SCHEMA_SUFFIX}"."{gone}"')
+            con.execute("CHECKPOINT publishing;")
         con.execute("DETACH publishing;")
     finally:
         con.close()
@@ -205,11 +317,16 @@ def publish(
             + "\n  ".join(problems)
         )
 
+    _state_path(target).unlink(missing_ok=True)  # describes the copy about to go
     staged.replace(target)  # atomic on POSIX
     Path(str(staged) + ".wal").unlink(missing_ok=True)
+    day = (before or {}).get("day") or datetime.datetime.now(datetime.UTC).date().isoformat()
+    state = {"day": day, "size": target.stat().st_size, "mtime_ns": target.stat().st_mtime_ns, "tables": states}
+    _state_path(target).write_text(json.dumps(state, sort_keys=True))
 
     return Published(
-        tables=names, rows=rows, bytes_written=target.stat().st_size, path=str(target)
+        tables=names, rows=rows, bytes_written=target.stat().st_size, path=str(target),
+        partitions_replaced=replaced, incremental=before is not None,
     )
 
 
